@@ -195,10 +195,10 @@ media is marked immutable.
 
 Sign in locally with `gh auth login` to configure the repository.
 Verify this repository's actual OIDC subject format before enabling the role.
-For repositories with legacy default subjects, the migration branch subject is:
+For repositories with legacy default subjects, the production branch subject is:
 
 ```text
-repo:pjohnst5/CoolsterCodes:ref:refs/heads/pjohnst5/migrate
+repo:pjohnst5/CoolsterCodes:ref:refs/heads/main
 ```
 
 Repositories using immutable owner/repository IDs have a different subject.
@@ -231,19 +231,22 @@ Set these GitHub Actions **variables**, not access key secrets, using the output
 | `AWS_MEDIA_BASE_URL` | `SiteURL` |
 | `AWS_DEPLOY_ROLE_ARN` | `DeploymentRoleArn` |
 
-`deploy-aws.yaml` validates migration-branch pushes but publishes only on an
-authorized manual dispatch after reusable Go/CSS/lint/image/AWS checks pass.
-It saves a dereferenced `site.tar.gz` artifact before obtaining short-lived
-OIDC credentials. PRs cannot publish; AWS deployments are serialized.
+`ci.yaml` runs the reusable Go/CSS/lint/image/AWS checks for every PR targeting
+`main`. PRs cannot publish to AWS or obtain its publishing credentials.
 
-GitHub requires the manual-dispatch workflow to exist on the default branch
-before it can be dispatched. Until it is merged, use the manual local command
-above; do not modify main just to bypass this requirement.
+`deploy-aws.yaml` runs those checks and automatically publishes on every push to
+`main`, including merged PRs. Publishing requires every check to pass. Manual
+dispatch from `main` remains available for republishing; other branches cannot
+publish. The workflow saves a dereferenced `site.tar.gz` artifact before obtaining
+short-lived OIDC credentials, and AWS deployments are serialized.
 
-After acceptance and merge, deliberately enable main-push publication and
-replace migration-branch OIDC trust with main-only trust. Disable the Azure
-deployment separately when agreed. Never switch triggers while retaining
-broader temporary branch permissions.
+Before enabling automatic publication, configure the exact main-only OIDC
+subject above and remove the temporary migration-branch trust. GitHub requires
+the workflow on the default branch before manual dispatch is available.
+
+The separate Azure deployment remains enabled on `main` while the custom domain
+still uses Azure. Disable Azure publication separately during the agreed cutover;
+enabling AWS publication does not delete or disable any Azure resources.
 
 ## Verification and rollback
 

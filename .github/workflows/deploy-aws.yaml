@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - pjohnst5/migrate
+      - main
 
 permissions:
   contents: read
@@ -19,7 +19,7 @@ jobs:
 
   publish:
     needs: checks
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/pjohnst5/migrate' || github.ref == 'refs/heads/main')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: read
