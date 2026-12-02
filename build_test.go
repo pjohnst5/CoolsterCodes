@@ -43,6 +43,14 @@ func TestAbsoluteAssetURL(t *testing.T) {
 	)
 }
 
+func TestCloudFrontMediaURLs(t *testing.T) {
+	t.Setenv("MEDIA_BASE_URL", "https://example.cloudfront.net/")
+	require.Equal(t, "https://example.cloudfront.net/content/images/favicon.png", mediaURL("content/images/favicon.png"))
+	require.Equal(t, "https://example.cloudfront.net/content/articles/test/photo.png",
+		joinMediaURL(mediaURL("content/articles/test")+"/", "./photo.png"))
+	require.Equal(t, "https://example.cloudfront.net/content/images/favicon.png", getLocals(nil)["FavIcon"])
+}
+
 func TestLexicographicBase32(t *testing.T) {
 	// Should only incorporate lower case characters.
 	require.Equal(t, lexicographicBase32, strings.ToLower(lexicographicBase32))

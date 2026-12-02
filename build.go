@@ -46,11 +46,9 @@ const (
 	MaxImageHeight = 1200
 	ImageQuality   = 85
 
-	// DefaultMediaBaseURL is the base URL for media hosted in Azure Blob Storage.
-	// Blob keys mirror the repo-relative path (e.g. content/articles/<slug>/img.png),
-	// so a full URL looks like:
-	//   https://coolstercodes.blob.core.windows.net/public/content/articles/<slug>/img.png
-	// Override with the MEDIA_BASE_URL environment variable.
+	// DefaultMediaBaseURL keeps Azure builds working during the parallel launch.
+	// AWS builds set MEDIA_BASE_URL to the CloudFront root. Object keys mirror
+	// repository paths (e.g. content/articles/<slug>/img.png).
 	DefaultMediaBaseURL = "https://coolstercodes.blob.core.windows.net/public"
 )
 
@@ -190,6 +188,10 @@ func build(c *modulir.Context) []error {
 		}
 	}
 
+	if err := mfile.CopyFile(c, c.SourceDir+"/web/404.html", c.TargetDir+"/404.html"); err != nil {
+		return []error{err}
+	}
+
 	//
 	// Symlinks
 	//
@@ -208,9 +210,9 @@ func build(c *modulir.Context) []error {
 	}
 
 	//
-	// Media (images, PDFs, videos, etc.) is hosted in Azure Blob Storage; see
-	// the sync-media command and scripts/migrate-media.sh. Rendered HTML
-	// references those blob URLs directly, so there's no local copy/optimize
+	// Media (images, PDFs, videos, etc.) is hosted separately; see
+	// the sync-media command. Rendered HTML references MEDIA_BASE_URL
+	// directly, so there's no local copy/optimize
 	// step here anymore.
 	//
 
@@ -271,7 +273,7 @@ func build(c *modulir.Context) []error {
 	}
 
 	//
-	// (Media is served from Azure Blob Storage; nothing to copy locally.)
+	// (Media is served separately; nothing to copy locally.)
 	//
 
 	//
@@ -551,7 +553,7 @@ func mediaBaseURL() string {
 }
 
 // mediaURL joins the media base URL with a repo-relative path, producing a
-// full URL to a blob (e.g. content/images/favicon.png -> https://.../public/content/images/favicon.png).
+// full URL to a media object.
 func mediaURL(relPath string) string {
 	return mediaBaseURL() + "/" + strings.TrimLeft(filepath.ToSlash(relPath), "/")
 }
@@ -629,8 +631,8 @@ func renderArticle(ctx context.Context, c *modulir.Context, source string,
 	article.Slug = scommon.ExtractSlug(source)
 	relativeDir := scommon.GetPathToParentDirectory(source)
 
-	// ImgDir points at the article's media directory in Azure Blob Storage.
-	// Blob keys mirror the repo layout (see sync-media command), so an article
+	// ImgDir points at the article's hosted media directory.
+	// Object keys mirror the repo layout (see sync-media command), so an article
 	// at content/articles/<slug>/ has media under <MEDIA_BASE>/content/articles/<slug>/.
 	article.ImgDir = mediaURL(relativeDir) + "/"
 	if article.Image != "" {
@@ -815,7 +817,7 @@ func renderPage(ctx context.Context, c *modulir.Context, source string,
 	page.Slug = scommon.ExtractSlug(source)
 	relativeDir := scommon.GetPathToParentDirectory(source)
 
-	// ImgDir points at the page's media directory in Azure Blob Storage
+	// ImgDir points at the page's hosted media directory
 	// (mirrors the repo layout; see sync-media).
 	page.ImgDir = mediaURL(relativeDir) + "/"
 

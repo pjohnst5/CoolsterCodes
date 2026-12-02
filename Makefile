@@ -58,3 +58,18 @@ sync-media:
 .PHONY: watch-media
 watch-media:
 	$(shell go env GOPATH)/bin/coolstercodes sync-media --watch
+
+.PHONY: check-aws
+check-aws:
+	node --test infra/aws/rewrite.test.cjs
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_aws.py'
+	bash -n scripts/deploy-aws.sh scripts/dev.sh
+	shellcheck scripts/deploy-aws.sh scripts/dev.sh
+
+.PHONY: deploy-aws
+deploy-aws:
+	bash scripts/deploy-aws.sh
+
+.PHONY: aws-outputs
+aws-outputs:
+	python3 scripts/aws-infra.py outputs

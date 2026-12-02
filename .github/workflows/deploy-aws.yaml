@@ -1,0 +1,65 @@
+name: Deploy AWS
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - pjohnst5/migrate
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coolstercodes-aws-publication
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yaml
+
+  publish:
+    needs: checks
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/pjohnst5/migrate' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      SITE_BUCKET: ${{ vars.AWS_SITE_BUCKET }}
+      DISTRIBUTION_ID: ${{ vars.AWS_DISTRIBUTION_ID }}
+      MEDIA_BASE_URL: ${{ vars.AWS_MEDIA_BASE_URL }}
+      ABSOLUTE_URL: https://coolstercodes.com
+      CC_ENV: prod
+      TARGET_DIR: ./public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Require AWS configuration
+        env:
+          DEPLOY_ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          : "${SITE_BUCKET:?Configure AWS_SITE_BUCKET}"
+          : "${DISTRIBUTION_ID:?Configure AWS_DISTRIBUTION_ID}"
+          : "${MEDIA_BASE_URL:?Configure AWS_MEDIA_BASE_URL}"
+          : "${DEPLOY_ROLE:?Configure AWS_DEPLOY_ROLE_ARN}"
+      - name: Build a clean production artifact
+        run: |
+          make clean install build
+          python3 scripts/validate-site.py --target "$TARGET_DIR" --media-base "$MEDIA_BASE_URL"
+      - name: Archive release before publishing
+        run: tar -czhf "$RUNNER_TEMP/site.tar.gz" -C "$TARGET_DIR" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aws-site-${{ github.sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/site.tar.gz
+          retention-days: 30
+      - name: Authenticate with short-lived AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Publish site without modifying media
+        run: make deploy-aws
