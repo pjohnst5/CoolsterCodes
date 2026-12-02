@@ -4,8 +4,9 @@ CoolsterCodes remains a Go static-site generator. CloudFront serves the generate
 HTML, CSS, JavaScript, and search index from a private S3 site bucket, and media
 from a separate private S3 bucket. There is no running Go server in AWS.
 
-The initial address is `https://<distribution>.cloudfront.net`. DNS and
-`coolstercodes.com` remain on Azure until a separate domain cutover.
+The initial address is `https://<distribution>.cloudfront.net`. The custom-domain
+cutover below keeps the existing DNS provider and leaves Azure available for
+rollback.
 
 ## Account and local credentials
 
@@ -272,20 +273,98 @@ and run `make deploy-aws`. This republishes the complete saved release and
 invalidates CloudFront. S3 object versioning is supplementary recovery, not an
 automatic consistent multi-file rollback.
 
-## Deferred custom domain and Azure retirement
+## Custom-domain cutover
 
-Do not change DNS as part of the initial AWS launch.
+The authoritative DNS provider is Namecheap. Keep its nameservers and existing
+email records; neither Route 53 nor Cloudflare is required. Preserve the current
+`@` and `www` record types, targets, and TTLs before changing web traffic. A resolved
+Azure IP is not a reliable replacement for an existing ALIAS target.
 
-1. Discover the current authoritative DNS provider and all required records.
-2. Obtain an ACM certificate in **us-east-1**, even though S3 is in us-east-2.
-3. Validate domain ownership, add CloudFront aliases/certificate, and update DNS.
-4. Configure the permanent media hostname, rebuild, and verify HTTPS and links.
-5. Retain the Azure deployment and a DNS rollback path until acceptance.
-6. Only then deliberately remove Azure workflows, credentials, and resources.
+### Request and validate the certificate
 
-Route 53 and Cloudflare are optional. An existing DNS provider may be retained;
-check apex-domain ALIAS/ANAME/flattening support rather than assuming a CNAME
-works at the root. Preserve email and other unrelated DNS records.
+CloudFront requires an ACM certificate in **us-east-1**, even though the hosting
+stack and buckets remain in us-east-2. This account's organization policy permits
+ACM there but denies CloudFormation operations there, so request the certificate
+directly through ACM rather than creating a Virginia CloudFormation stack.
+
+Check for an existing certificate before requesting another:
+
+```sh
+aws acm list-certificates --region us-east-1
+aws acm request-certificate \
+  --region us-east-1 \
+  --domain-name coolstercodes.com \
+  --subject-alternative-names www.coolstercodes.com \
+  --validation-method DNS \
+  --key-algorithm RSA_2048 \
+  --options CertificateTransparencyLoggingPreference=ENABLED,Export=DISABLED \
+  --tags Key=Project,Value=CoolsterCodes Key=Purpose,Value=CloudFrontDomain
+aws acm describe-certificate --region us-east-1 --certificate-arn '<certificate ARN>'
+```
+
+In Namecheap, open **Domain List > Manage > Advanced DNS** and add the CNAME
+records in `DomainValidationOptions[].ResourceRecord`. In the **Host** field,
+omit the trailing `.coolstercodes.com`; Namecheap appends it. For the www
+validation record, keep the `.www` part of the host. Leave these CNAME records
+in place for automatic certificate renewal. Do not change `@` or `www` yet.
+
+Wait for the certificate status to become `ISSUED`:
+
+```sh
+aws acm wait certificate-validated --region us-east-1 --certificate-arn '<certificate ARN>'
+```
+
+### Configure CloudFront before changing traffic
+
+```sh
+python3 scripts/aws-infra.py plan \
+  --domain coolstercodes.com \
+  --certificate-arn '<issued us-east-1 certificate ARN>'
+python3 scripts/aws-infra.py apply --change-set '<reviewed-change-set-ARN>'
+```
+
+The template adds both hostnames to the existing distribution, uses SNI with a
+TLS 1.2 minimum, and redirects www to the canonical apex while preserving paths
+and queries. Later infrastructure updates preserve the domain and certificate
+parameters when those flags are omitted, just as they preserve GitHub settings.
+`SiteURL` becomes the canonical domain; `CloudFrontURL` remains available for
+pre-cutover checks and recovery.
+
+Wait for CloudFront to finish deploying. Verify both custom hostnames against
+the distribution before DNS cutover, including certificate validity, www
+redirects, article/tag routing, and media responses.
+
+### Switch only the web records
+
+In Namecheap **Advanced DNS**, replace the existing conflicting web records with:
+
+| Type | Host | Value | TTL |
+| --- | --- | --- | --- |
+| ALIAS | `@` | The distribution's `<name>.cloudfront.net` hostname | 5 minutes |
+| CNAME | `www` | The same distribution hostname | Automatic |
+
+Use the hostname, not `https://` or a path. Do not use a root CNAME or copy
+CloudFront IP addresses into A records. Remove any conflicting A/AAAA/redirect
+records for those two web names, but retain email, SPF/DKIM/DMARC, validation,
+and unrelated subdomain records. Do not change the domain's nameservers.
+
+Verify authoritative and public DNS, then check HTTPS on the apex and www,
+query-preserving redirects, real 404s, search, images, PDFs and video ranges.
+Leave `AWS_MEDIA_BASE_URL` on the generated CloudFront hostname during cutover.
+Only after DNS reaches AWS, set it to `https://coolstercodes.com` and publish a
+fresh production build; changing it earlier can send media requests to Azure.
+For local authoring, update `MEDIA_BASE_URL` to the same permanent URL.
+
+If the cutover fails, restore the saved Namecheap web records. If generated
+pages already use the permanent media hostname, first restore a known-good
+release using the generated CloudFront media base. Leave the AWS aliases and
+certificate attached while investigating; no Azure resources need deletion.
+
+## Azure retirement remains separate
+
+Retain the Azure deployment and rollback path until the custom domain is
+accepted. Removing Azure workflows, credentials, and resources is a separate,
+explicit cleanup, not part of changing DNS.
 
 Old Azure blob URLs may have external consumers. Agree on a compatibility
 period before deleting Azure storage, even after this blog uses AWS exclusively.

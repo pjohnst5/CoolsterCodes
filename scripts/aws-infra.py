@@ -32,6 +32,10 @@ def aws(*args):
 
 def create_change_set(args):
     if args.kind == "site":
+        if (args.domain is None) != (args.certificate_arn is None):
+            raise ValueError("--domain and --certificate-arn must be supplied together")
+        if bool(args.domain) != bool(args.certificate_arn):
+            raise ValueError("--domain and --certificate-arn must both be set or both be empty")
         if args.subject and ("*" in args.subject or "?" in args.subject):
             raise ValueError("--subject must be the exact authorized GitHub OIDC subject (no wildcards)")
         providers = aws("iam", "list-open-id-connect-providers")["OpenIDConnectProviderList"] if args.subject else []
@@ -43,6 +47,8 @@ def create_change_set(args):
             {"ParameterKey": "EnableGitHubDeployment", "ParameterValue": "true" if args.subject else "false"},
             {"ParameterKey": "GitHubSubject", "ParameterValue": args.subject or "repo:pjohnst5/CoolsterCodes:ref:refs/heads/pjohnst5/migrate"},
             {"ParameterKey": "ExistingOIDCProviderArn", "ParameterValue": provider},
+            {"ParameterKey": "CustomDomainName", "ParameterValue": args.domain or ""},
+            {"ParameterKey": "DomainCertificateArn", "ParameterValue": args.certificate_arn or ""},
         ]
     else:
         import getpass
@@ -65,16 +71,21 @@ def create_change_set(args):
             raise
         change_type = "CREATE"
 
-    if args.kind == "site" and not args.subject and change_type == "UPDATE":
-        parameters = [
-            {"ParameterKey": key, "UsePreviousValue": True}
-            for key in ("EnableGitHubDeployment", "GitHubSubject", "ExistingOIDCProviderArn")
-        ]
-    elif args.kind == "site" and change_type == "UPDATE":
+    if args.kind == "site" and change_type == "UPDATE":
         previous = {item["ParameterKey"]: item.get("ParameterValue") for item in stack["Parameters"]}
-        if previous.get("EnableGitHubDeployment") == "true" and previous.get("ExistingOIDCProviderArn") == "":
+        preserve = set()
+        if not args.subject:
+            preserve.update(("EnableGitHubDeployment", "GitHubSubject", "ExistingOIDCProviderArn"))
+        elif previous.get("EnableGitHubDeployment") == "true" and previous.get("ExistingOIDCProviderArn") == "":
             # Keep the stack-owned provider managed instead of removing it as "existing".
             parameters[2]["ParameterValue"] = ""
+        if args.domain is None:
+            preserve.update(("CustomDomainName", "DomainCertificateArn"))
+        parameters = [
+            {"ParameterKey": item["ParameterKey"], "UsePreviousValue": True}
+            if item["ParameterKey"] in preserve and item["ParameterKey"] in previous else item
+            for item in parameters
+        ]
 
     with tempfile.TemporaryDirectory(prefix="coolstercodes-infra-") as directory:
         path = Path(directory) / "template.yaml"
@@ -116,6 +127,8 @@ def main():
     plan = commands.add_parser("plan")
     plan.add_argument("--kind", choices=("site", "budget"), default="site")
     plan.add_argument("--subject")
+    plan.add_argument("--domain")
+    plan.add_argument("--certificate-arn")
     apply = commands.add_parser("apply")
     apply.add_argument("--change-set", required=True)
     commands.add_parser("outputs")

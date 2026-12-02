@@ -7,12 +7,16 @@ function handler(event) {
         return { statusCode: 400, statusDescription: 'Bad Request' };
     }
 
-    if (uri.indexOf('/content/') === 0 || uri.indexOf('/wp-content/') === 0) {
-        return request;
-    }
-
-    if (uri.length > 1 && uri.endsWith('/')) {
-        var target = uri.slice(0, -1);
+    var canonicalHost = '${CustomDomainName}';
+    var host = request.headers && request.headers.host;
+    var redirectHost = canonicalHost && host && host.value.toLowerCase() === 'www.' + canonicalHost;
+    var mediaPath = uri.indexOf('/content/') === 0 || uri.indexOf('/wp-content/') === 0;
+    var removeSlash = !mediaPath && uri.length > 1 && uri.endsWith('/');
+    if (redirectHost || removeSlash) {
+        var target = removeSlash ? uri.slice(0, -1) : uri;
+        if (redirectHost) {
+            target = 'https://' + canonicalHost + target;
+        }
         var pairs = [];
         var query = request.querystring || {};
         Object.keys(query).forEach(function (key) {
@@ -30,6 +34,10 @@ function handler(event) {
             statusDescription: 'Moved Permanently',
             headers: { location: { value: target } }
         };
+    }
+
+    if (mediaPath) {
+        return request;
     }
 
     if (uri === '/') {
