@@ -8,132 +8,52 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Go
-        uses: actions/setup-go@v5
-        with:
-          check-latest: true
-          go-version-file: "go.mod"
-
-      - name: Debug
-        run: |
-          echo "github.ref=${{ github.ref }}"
-          echo "go env GOPATH=$(go env GOPATH)"
-          echo "pwd=$(pwd)"
-          echo "GITHUB_WORKSPACE=${GITHUB_WORKSPACE}"
-          echo "HOME=${HOME}"
-
-      - name: Clean
-        run: make clean
-
-      - name: Go Install
-        run: make install
-
-      - name: Go Test
-        run: make test
-
-  css:
-    runs-on: macos-latest
-    env:
-      TAILWIND_VERSION: v3.4.15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Tailwind
-        run: |
-          curl -sLO https://github.com/tailwindlabs/tailwindcss/releases/download/${{ env.TAILWIND_VERSION }}/tailwindcss-macos-arm64
-          mv tailwindcss-macos-arm64 tailwindcss
-          chmod +x tailwindcss
-
-      - name: Generate Tailwind
-        run: |
-          ./tailwindcss -i ./web/stylesheets/tailwind_base.css -o ./web/stylesheets/tailwind.css
-          ./tailwindcss -i ./web/stylesheets/tailwind_base.css -o ./web/stylesheets/tailwind.min.css --minify
-
-      - name: Check Git diff
-        run: |
-          echo "Please make sure that all Tailwind changes are checked in!"
-          git diff --exit-code .
-
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Go
-        uses: actions/setup-go@v5
-        with:
-          check-latest: true
-          go-version-file: "go.mod"
-
-      - name: "Check: golangci-lint"
-        uses: golangci/golangci-lint-action@v7
-        with:
-          version: v2.0.0
-
-  images:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install ImageMagick
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y imagemagick
-
-      - name: Optimize Images
-        run: make images
+  checks:
+    uses: ./.github/workflows/checks.yaml
 
   deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: checks
     runs-on: ubuntu-latest
     permissions:
       id-token: write
       contents: read
     env:
-      SWA_ENV: ${{ github.ref == 'refs/heads/main' && 'production' || 'preview' }}
+      SWA_ENV: production
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-
       - name: Install Go
         uses: actions/setup-go@v5
         with:
           check-latest: true
-          go-version-file: "go.mod"
-
+          go-version-file: go.mod
       - name: Go Install
         run: make install
-
       - name: Build the app
         run: make build
         env:
           TARGET_DIR: ./public
           CC_ENV: prod
-
+          ABSOLUTE_URL: https://coolstercodes.com
+          MEDIA_BASE_URL: https://coolstercodes.blob.core.windows.net/public
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-
       - name: Install Azure Static Web Apps CLI
         run: npm install -g @azure/static-web-apps-cli
-
       - name: Azure CLI Login
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
       - name: Send it
-        run: swa deploy ./public --app-name CoolsterCodes --env $SWA_ENV --deployment-token ${{ secrets.SWA_TOKEN }}
+        env:
+          SWA_TOKEN: ${{ secrets.SWA_TOKEN }}
+        run: swa deploy ./public --app-name CoolsterCodes --env "$SWA_ENV" --deployment-token "$SWA_TOKEN"

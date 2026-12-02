@@ -9,7 +9,7 @@ youtube = "https://youtu.be/R16AAmyuvOE"
 
 Here we will mount a file from the underlying host, into a Windows [HostProcess](https://kubernetes.io/docs/tasks/configure-pod-container/create-hostprocess-pod/#:~:text=Windows%20HostProcess%20containers%20enable%20you,given%20the%20appropriate%20user%20privileges.) pod on Kubernetes.
 
-HostProcess pods are great for privileged access to host files [without manual permissions changes](https://coolstercodes.com/windows-pod-host-file-mount-on-kubernetes/#change-the-text-file-permissions).
+HostProcess pods are great for privileged access to host files [without manual permissions changes](/windows-pod-host-file-mount-on-kubernetes/#change-the-text-file-permissions).
 
 > [Source code](https://github.com/coolstercodes/Tutorials/tree/main/tutorials/windows-hostprocess-pod-host-file-access)
 
@@ -210,7 +210,7 @@ We do this simply to demonstrate how the HostProcess pod will be able to read an
 
 ## Deploy the HostProcess Pod
 
-You may notice a lack of a manual permissions step, [such as with normal Windows pods](https://coolstercodes.com/windows-pod-host-file-mount-on-kubernetes/#change-the-text-file-permissions).
+You may notice a lack of a manual permissions step, [such as with normal Windows pods](/windows-pod-host-file-mount-on-kubernetes/#change-the-text-file-permissions).
 
 This is because HostProcess pods run as, host processes, and can have elevated permissions.
 

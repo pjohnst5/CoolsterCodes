@@ -5,8 +5,8 @@ index.json
 /coolstercodes
 tailwindcss
 
-# Media assets are hosted in Azure Blob Storage (see `make sync-media`
-# and scripts/migrate-media.sh). Only source code should be tracked in git.
+# Media assets are hosted separately (see `make sync-media` and
+# docs/aws-deployment.md). Only source code should be tracked in git.
 content/articles/**/*.png
 content/articles/**/*.jpg
 content/articles/**/*.jpeg

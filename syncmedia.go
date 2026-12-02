@@ -3,23 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/md5" //nolint:gosec // MD5 is used only for content diffing, not security.
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
-	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
-	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
-	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
-	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
-	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/disintegration/imaging"
 	"github.com/fsnotify/fsnotify"
 	"github.com/sirupsen/logrus"
@@ -32,22 +28,21 @@ import (
 // sync-media command
 //
 // Uploads all media (images, PDFs, videos, docs, etc.) under
-// content/{articles,pages,images} to the configured Azure Blob container,
-// mirroring the repo layout in blob keys. Images are optimized (max 1200x1200,
+// content/{articles,pages,images} to the configured S3 media bucket,
+// mirroring the repo layout in object keys. Images are optimized (max 1200x1200,
 // JPEG quality 85) before upload using the same rules as the old local build
-// step. Blobs are never removed from the container; delete them manually if
+// step. Objects are never removed from the bucket; delete them manually if
 // you need to reclaim space.
 //
 //////////////////////////////////////////////////////////////////////////////
 
 const (
-	defaultStorageAccount = "coolstercodes"
-	defaultContainerName  = "public"
-	defaultConcurrency    = 8
+	defaultConcurrency = 8
+	mediaCacheControl  = "public, max-age=86400"
 )
 
 // mediaExtensions is the set of file extensions treated as "media" (i.e.
-// non-code) that will be synced to blob storage. Keep in lowercase.
+// non-code) that will be synced to S3. Keep in lowercase.
 var mediaExtensions = map[string]bool{
 	".png":  true,
 	".jpg":  true,
@@ -69,7 +64,6 @@ var mediaExtensions = map[string]bool{
 	".ppt":  true,
 	".pptx": true,
 	".zip":  true,
-	".MOV":  true,
 }
 
 // syncMediaPrefixes are the repo-relative directory roots we sync from.
@@ -80,8 +74,9 @@ var syncMediaPrefixes = []string{
 }
 
 type syncMediaFlags struct {
-	account     string
-	containerNm string
+	bucket      string
+	region      string
+	profile     string
 	dryRun      bool
 	concurrency int
 	watch       bool
@@ -90,32 +85,34 @@ type syncMediaFlags struct {
 
 func newSyncMediaCommand() *cobra.Command {
 	f := &syncMediaFlags{
-		account:     defaultStorageAccount,
-		containerNm: defaultContainerName,
+		bucket:      os.Getenv("MEDIA_BUCKET"),
+		region:      os.Getenv("AWS_REGION"),
 		concurrency: defaultConcurrency,
 		debounceMs:  750,
 	}
 
 	cmd := &cobra.Command{
 		Use:   "sync-media",
-		Short: "Sync local media (images, PDFs, videos, docs) to Azure Blob Storage",
+		Short: "Sync local media (images, PDFs, videos, docs) to S3",
 		Long: strings.TrimSpace(`
 Walks content/{articles,pages,images}, optimizes images, and uploads every
-media file to the configured Azure Blob Storage container, mirroring the repo
-layout. Blobs are never removed from the container; delete them manually if
-you need to reclaim space. Authenticates via DefaultAzureCredential (typically
-'az login').
+media file to the configured S3 bucket, mirroring the repo layout.
+Objects are never deleted. Uses the AWS default credential chain
+(AWS_PROFILE, browser login/SSO, or a GitHub Actions role).
+Set MEDIA_BUCKET or pass --bucket. Reconcile local files against migrated
+media before the first sync; changed local files overwrite matching keys.
 
 With --watch, performs an initial sync and then keeps running, re-syncing
 whenever a media file is added or changed under the media roots.
 `),
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return runSyncMedia(context.Background(), f)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runSyncMedia(cmd.Context(), f)
 		},
 	}
 
-	cmd.Flags().StringVar(&f.account, "account", f.account, "Azure Storage account name")
-	cmd.Flags().StringVar(&f.containerNm, "container", f.containerNm, "Azure Blob container name")
+	cmd.Flags().StringVar(&f.bucket, "bucket", f.bucket, "S3 media bucket (or MEDIA_BUCKET)")
+	cmd.Flags().StringVar(&f.region, "region", f.region, "AWS region (or AWS_REGION/profile region)")
+	cmd.Flags().StringVar(&f.profile, "profile", "", "AWS shared configuration profile (or AWS_PROFILE)")
 	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "Log actions without uploading")
 	cmd.Flags().IntVar(&f.concurrency, "concurrency", f.concurrency, "Number of parallel upload workers")
 	cmd.Flags().BoolVar(&f.watch, "watch", false, "Keep running and re-sync on filesystem changes")
@@ -127,36 +124,64 @@ whenever a media file is added or changed under the media roots.
 func runSyncMedia(ctx context.Context, f *syncMediaFlags) error {
 	log := getLog()
 
-	cred, err := azidentity.NewDefaultAzureCredential(nil)
+	if err := f.validate(); err != nil {
+		return err
+	}
+	options := []func(*config.LoadOptions) error{}
+	if f.region != "" {
+		options = append(options, config.WithRegion(f.region))
+	}
+	if f.profile != "" {
+		options = append(options, config.WithSharedConfigProfile(f.profile))
+	}
+	cfg, err := config.LoadDefaultConfig(ctx, options...)
 	if err != nil {
-		return xerrors.Errorf("acquiring Azure credentials (is 'az login' active?): %w", err)
+		return xerrors.Errorf("loading AWS configuration (run aws login or aws sso login): %w", err)
+	}
+	if cfg.Region == "" {
+		return xerrors.New("AWS region is required; set AWS_REGION or pass --region")
+	}
+	if _, err := cfg.Credentials.Retrieve(ctx); err != nil {
+		return xerrors.Errorf("loading AWS credentials (run aws login or aws sso login for your profile): %w", err)
+	}
+	client := s3.NewFromConfig(cfg)
+	if _, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(f.bucket)}); err != nil {
+		return xerrors.Errorf("accessing media bucket %s (check bucket name and s3:ListBucket permission): %w", f.bucket, err)
 	}
 
-	serviceURL := fmt.Sprintf("https://%s.blob.core.windows.net/", f.account)
-	client, err := azblob.NewClient(serviceURL, cred, nil)
-	if err != nil {
-		return xerrors.Errorf("creating blob client: %w", err)
-	}
-	containerClient := client.ServiceClient().NewContainerClient(f.containerNm)
-
-	if err := syncOnce(ctx, log, containerClient, f); err != nil {
-		if !f.watch {
-			return err
-		}
-		log.Errorf("Initial sync failed (continuing in watch mode): %v", err)
+	if err := syncOnce(ctx, log, client, f); err != nil {
+		return err
 	}
 
 	if !f.watch {
 		return nil
 	}
-	return watchAndSync(ctx, log, containerClient, f)
+	return watchAndSync(ctx, log, client, f)
 }
 
-// syncOnce performs a single upload+delete pass.
+func (f *syncMediaFlags) validate() error {
+	if strings.TrimSpace(f.bucket) == "" {
+		return xerrors.New("S3 media bucket is required; set MEDIA_BUCKET or pass --bucket")
+	}
+	if f.concurrency < 1 || f.concurrency > 64 {
+		return xerrors.New("--concurrency must be between 1 and 64")
+	}
+	if f.debounceMs < 1 {
+		return xerrors.New("--debounce-ms must be positive")
+	}
+	return nil
+}
+
+type mediaStore interface {
+	HeadObject(ctx context.Context, input *s3.HeadObjectInput, options ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
+	PutObject(ctx context.Context, input *s3.PutObjectInput, options ...func(*s3.Options)) (*s3.PutObjectOutput, error)
+}
+
+// syncOnce uploads changed media without deleting remote objects.
 func syncOnce(
 	ctx context.Context,
 	log *logrus.Logger,
-	containerClient *container.Client,
+	client mediaStore,
 	f *syncMediaFlags,
 ) error {
 	local, err := collectLocalMedia(log)
@@ -165,7 +190,7 @@ func syncOnce(
 	}
 	log.Infof("Discovered %d local media files across %d prefixes", len(local), len(syncMediaPrefixes))
 
-	uploaded, skipped, err := uploadAll(ctx, log, containerClient, local, f)
+	uploaded, skipped, err := uploadAll(ctx, log, client, local, f)
 	if err != nil {
 		return err
 	}
@@ -180,7 +205,7 @@ func syncOnce(
 func watchAndSync(
 	ctx context.Context,
 	log *logrus.Logger,
-	containerClient *container.Client,
+	client mediaStore,
 	f *syncMediaFlags,
 ) error {
 	w, err := fsnotify.NewWatcher()
@@ -191,22 +216,35 @@ func watchAndSync(
 
 	// Add every existing directory under each media prefix. fsnotify is not
 	// recursive on macOS/Linux, so we also add new directories as they appear.
-	addDirsRecursively := func(root string) {
-		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-			if err != nil || d == nil {
-				return nil //nolint:nilerr // skip unreadable entries and keep walking
+	addDirsRecursively := func(root string) error {
+		err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return xerrors.Errorf("walking watch directory %s: %w", p, err)
 			}
 			if d.IsDir() {
 				if addErr := w.Add(p); addErr != nil {
-					log.Debugf("watcher: failed to add %s: %v", p, addErr)
+					return xerrors.Errorf("watching directory %s: %w", p, addErr)
 				}
 			}
 			return nil
 		})
+		if err != nil {
+			return xerrors.Errorf("adding watch directories: %w", err)
+		}
+		return nil
 	}
 	for _, prefix := range syncMediaPrefixes {
-		if _, err := os.Stat(prefix); err == nil {
-			addDirsRecursively(prefix)
+		// Watch the parent so an initially missing media root can be created.
+		if err := w.Add(filepath.Dir(prefix)); err != nil {
+			return xerrors.Errorf("watching media root parent: %w", err)
+		}
+		if _, err := os.Stat(prefix); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return xerrors.Errorf("checking watch root %s: %w", prefix, err)
+		}
+		if err := addDirsRecursively(prefix); err != nil {
+			return err
 		}
 	}
 
@@ -229,7 +267,9 @@ func watchAndSync(
 			// If a new subdirectory was created, watch it too.
 			if ev.Op&fsnotify.Create != 0 {
 				if info, statErr := os.Stat(ev.Name); statErr == nil && info.IsDir() {
-					addDirsRecursively(ev.Name)
+					if err := addDirsRecursively(ev.Name); err != nil {
+						return err
+					}
 				}
 			}
 			// Only trigger for media file events (or dir events that touched media).
@@ -251,7 +291,7 @@ func watchAndSync(
 		case <-debounce.C:
 			pending = false
 			log.Info("Media change detected; syncing...")
-			if err := syncOnce(ctx, log, containerClient, f); err != nil {
+			if err := syncOnce(ctx, log, client, f); err != nil {
 				log.Errorf("Sync failed: %v", err)
 			}
 		}
@@ -270,12 +310,12 @@ func isLikelyDirEvent(ev fsnotify.Event) bool {
 }
 
 // localMediaFile is a single file we intend to upload. Content is the bytes to
-// upload (post-optimization for images) and MD5 is the checksum of those bytes.
+// upload (post-optimization for images) and SHA256 is the checksum of those bytes.
 type localMediaFile struct {
 	SourcePath  string // absolute or repo-relative path on disk
-	BlobKey     string // repo-relative, unix-style; matches blob path in container
+	ObjectKey   string // repo-relative, unix-style
 	Content     []byte
-	MD5         []byte
+	SHA256      string
 	ContentType string
 }
 
@@ -300,7 +340,7 @@ func collectLocalMedia(log *logrus.Logger) (map[string]*localMediaFile, error) {
 			key := filepath.ToSlash(p)
 			out[key] = &localMediaFile{
 				SourcePath: p,
-				BlobKey:    key,
+				ObjectKey:  key,
 			}
 			return nil
 		})
@@ -314,7 +354,7 @@ func collectLocalMedia(log *logrus.Logger) (map[string]*localMediaFile, error) {
 func uploadAll(
 	ctx context.Context,
 	log *logrus.Logger,
-	containerClient *container.Client,
+	client mediaStore,
 	local map[string]*localMediaFile,
 	f *syncMediaFlags,
 ) (int, int, error) {
@@ -333,8 +373,8 @@ func uploadAll(
 		go func() {
 			defer wg.Done()
 			for m := range jobs {
-				didUpload, uerr := uploadOne(ctx, log, containerClient, m, f)
-				results <- result{key: m.BlobKey, uploaded: didUpload, err: uerr}
+				didUpload, uerr := uploadOne(ctx, log, client, m, f)
+				results <- result{key: m.ObjectKey, uploaded: didUpload, err: uerr}
 			}
 		}()
 	}
@@ -373,7 +413,7 @@ func uploadAll(
 func uploadOne(
 	ctx context.Context,
 	log *logrus.Logger,
-	containerClient *container.Client,
+	client mediaStore,
 	m *localMediaFile,
 	f *syncMediaFlags,
 ) (bool, error) {
@@ -382,30 +422,30 @@ func uploadOne(
 		return false, err
 	}
 
-	blobClient := containerClient.NewBlobClient(m.BlobKey)
-	if same, err := blobMatches(ctx, blobClient, m.MD5); err != nil {
+	if same, err := objectMatches(ctx, client, f.bucket, m); err != nil {
 		return false, err
 	} else if same {
-		log.Debugf("Unchanged, skipping: %s", m.BlobKey)
+		log.Debugf("Unchanged, skipping: %s", m.ObjectKey)
 		return false, nil
 	}
 
 	if f.dryRun {
-		log.Infof("[dry-run] Would upload %s (%d bytes)", m.BlobKey, len(m.Content))
+		log.Infof("[dry-run] Would upload %s (%d bytes)", m.ObjectKey, len(m.Content))
 		return true, nil
 	}
 
-	blockBlob := containerClient.NewBlockBlobClient(m.BlobKey)
-	_, err := blockBlob.UploadBuffer(ctx, m.Content, &azblob.UploadBufferOptions{
-		HTTPHeaders: &blob.HTTPHeaders{
-			BlobContentType: to.Ptr(m.ContentType),
-			BlobContentMD5:  m.MD5,
-		},
+	_, err := client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:       aws.String(f.bucket),
+		Key:          aws.String(m.ObjectKey),
+		Body:         bytes.NewReader(m.Content),
+		ContentType:  aws.String(m.ContentType),
+		CacheControl: aws.String(mediaCacheControl),
+		Metadata:     map[string]string{"sha256": m.SHA256},
 	})
 	if err != nil {
-		return false, xerrors.Errorf("uploading %s: %w", m.BlobKey, err)
+		return false, xerrors.Errorf("uploading %s: %w", m.ObjectKey, err)
 	}
-	log.Infof("Uploaded %s (%d bytes)", m.BlobKey, len(m.Content))
+	log.Infof("Uploaded %s (%d bytes)", m.ObjectKey, len(m.Content))
 	return true, nil
 }
 
@@ -431,8 +471,8 @@ func prepareContent(log *logrus.Logger, m *localMediaFile) error {
 		m.Content = raw
 	}
 
-	sum := md5.Sum(m.Content) //nolint:gosec
-	m.MD5 = sum[:]
+	sum := sha256.Sum256(m.Content)
+	m.SHA256 = hex.EncodeToString(sum[:])
 	return nil
 }
 
@@ -483,20 +523,21 @@ func calculateOptimizedDims(w, h, maxW, maxH int) (int, int) {
 	return int(float64(w) * ratio), int(float64(h) * ratio)
 }
 
-// blobMatches returns true if the remote blob's MD5 matches localMD5.
-func blobMatches(ctx context.Context, bc *blob.Client, localMD5 []byte) (bool, error) {
-	props, err := bc.GetProperties(ctx, nil)
+func objectMatches(ctx context.Context, client mediaStore, bucket string, m *localMediaFile) (bool, error) {
+	props, err := client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(m.ObjectKey),
+	})
 	if err != nil {
-		var respErr *azcore.ResponseError
-		if errors.As(err, &respErr) && respErr.ErrorCode == string(bloberror.BlobNotFound) {
+		var apiErr smithy.APIError
+		if errors.As(err, &apiErr) && (apiErr.ErrorCode() == "NotFound" || apiErr.ErrorCode() == "NoSuchKey") {
 			return false, nil
 		}
-		return false, xerrors.Errorf("HEAD blob: %w", err)
+		return false, xerrors.Errorf("HEAD s3://%s/%s: %w", bucket, m.ObjectKey, err)
 	}
-	if len(props.ContentMD5) == 0 {
-		return false, nil
-	}
-	return bytes.Equal(props.ContentMD5, localMD5), nil
+	return props.Metadata["sha256"] == m.SHA256 &&
+		aws.ToString(props.ContentType) == m.ContentType &&
+		aws.ToString(props.CacheControl) == mediaCacheControl, nil
 }
 
 func contentTypeForExt(ext string) string {
@@ -543,6 +584,3 @@ func contentTypeForExt(ext string) string {
 		return "application/octet-stream"
 	}
 }
-
-// Ensure io is referenced (kept for future streaming uploads).
-var _ = io.Discard

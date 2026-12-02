@@ -7,3 +7,11 @@
 This repo is the source code behind it
 
 Inspiration taken heavily from [sorg](https://github.com/brandur/sorg)
+
+## AWS hosting
+
+The AWS migration uses private S3 buckets for the generated website and media,
+served over HTTPS by CloudFront. Azure stays available during verification;
+the custom-domain cutover is a separate step.
+
+See [AWS setup, deployment, media migration, and rollback](docs/aws-deployment.md).
