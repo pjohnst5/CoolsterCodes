@@ -94,7 +94,16 @@ If the source PDF is recovered, upload it at that key in the media bucket.
 
 ## Writing and uploading new media
 
+`make` (or `make dev`) defaults to media bucket
+`coolstercodes-mediabucket-0xvhmujrya9n`, media URL `https://coolstercodes.com`,
+and AWS region `us-east-2`. Log in to AWS before starting it. Environment
+variables or command-line assignments such as `make MEDIA_BUCKET=another-bucket`
+override these defaults. Media belongs in `MediaBucket`, not `SiteBucket`.
+
+For an explicit configuration, including when running the binary directly:
+
 ```sh
+export AWS_REGION=us-east-2
 export MEDIA_BUCKET='<MediaBucket output>'
 export MEDIA_BASE_URL='<SiteURL output>'
 export ABSOLUTE_URL=https://coolstercodes.com

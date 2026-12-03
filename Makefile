@@ -1,5 +1,9 @@
 .DEFAULT_GOAL := dev
 
+export MEDIA_BUCKET ?= coolstercodes-mediabucket-0xvhmujrya9n
+export MEDIA_BASE_URL ?= https://coolstercodes.com
+export AWS_REGION ?= us-east-2
+
 .PHONY: dev
 dev: clean install
 	scripts/dev.sh
