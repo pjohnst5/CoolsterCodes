@@ -169,7 +169,7 @@ class InfrastructureTest(unittest.TestCase):
         self.assertNotIn("__CLOUDFRONT_FUNCTION_CODE__", rendered)
         function_line = next(line for line in rendered.splitlines() if "FunctionCode:" in line)
         self.assertEqual(
-            json.loads(function_line.split("FunctionCode:", 1)[1]),
+            json.loads(function_line.split("FunctionCode: !Sub", 1)[1]),
             (SCRIPTS.parent / "infra/aws/rewrite.js").read_text(),
         )
 
@@ -192,7 +192,7 @@ class InfrastructureTest(unittest.TestCase):
                 }]}
             if operation == "create-change-set":
                 path = Path(args[args.index("--parameters") + 1].removeprefix("file://"))
-                captured.update({x["ParameterKey"]: x["ParameterValue"] for x in json.loads(path.read_text())})
+                captured.update({x["ParameterKey"]: x for x in json.loads(path.read_text())})
                 return {"Id": "change-set"}
             if operation == "wait":
                 return {}
@@ -203,9 +203,62 @@ class InfrastructureTest(unittest.TestCase):
         with patch.object(infrastructure, "aws", side_effect=fake_aws), contextlib.redirect_stdout(io.StringIO()):
             infrastructure.create_change_set(argparse.Namespace(
                 kind="site", stack="coolstercodes", subject="repo:pjohnst5/CoolsterCodes:ref:refs/heads/main",
+                domain=None, certificate_arn=None,
             ))
-        self.assertEqual(captured["ExistingOIDCProviderArn"], "")
-        self.assertEqual(captured["GitHubSubject"], "repo:pjohnst5/CoolsterCodes:ref:refs/heads/main")
+        self.assertEqual(captured["ExistingOIDCProviderArn"]["ParameterValue"], "")
+        self.assertEqual(captured["GitHubSubject"]["ParameterValue"], "repo:pjohnst5/CoolsterCodes:ref:refs/heads/main")
+        self.assertEqual(captured["CustomDomainName"]["ParameterValue"], "")
+        self.assertEqual(captured["DomainCertificateArn"]["ParameterValue"], "")
+
+    def test_domain_updates_preserve_github_and_later_updates_preserve_domain(self):
+        import argparse
+
+        certificate = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+        previous = {
+            "EnableGitHubDeployment": "true",
+            "GitHubSubject": "repo:pjohnst5/CoolsterCodes:ref:refs/heads/main",
+            "ExistingOIDCProviderArn": "",
+            "CustomDomainName": "coolstercodes.com",
+            "DomainCertificateArn": certificate,
+        }
+        captured = {}
+
+        def fake_aws(service, operation, *args):
+            if operation == "describe-stacks":
+                return {"Stacks": [{
+                    "StackStatus": "UPDATE_COMPLETE",
+                    "Parameters": [{"ParameterKey": key, "ParameterValue": value} for key, value in previous.items()],
+                }]}
+            if operation == "create-change-set":
+                path = Path(args[args.index("--parameters") + 1].removeprefix("file://"))
+                captured.update({x["ParameterKey"]: x for x in json.loads(path.read_text())})
+                return {"Id": "change-set"}
+            if operation in ("wait", "describe-change-set"):
+                return {"Changes": []}
+            self.fail(f"Unexpected operation: {service} {operation}")
+
+        for domain, arn in (("coolstercodes.com", certificate), (None, None), ("", "")):
+            with self.subTest(domain=domain), patch.object(infrastructure, "aws", side_effect=fake_aws), contextlib.redirect_stdout(io.StringIO()):
+                infrastructure.create_change_set(argparse.Namespace(
+                    kind="site", stack="coolstercodes", subject=None, domain=domain, certificate_arn=arn,
+                ))
+            for key in ("EnableGitHubDeployment", "GitHubSubject", "ExistingOIDCProviderArn"):
+                self.assertTrue(captured[key]["UsePreviousValue"])
+            if domain is None:
+                self.assertTrue(captured["CustomDomainName"]["UsePreviousValue"])
+                self.assertTrue(captured["DomainCertificateArn"]["UsePreviousValue"])
+            else:
+                self.assertEqual(captured["CustomDomainName"]["ParameterValue"], domain)
+                self.assertEqual(captured["DomainCertificateArn"]["ParameterValue"], arn)
+
+    def test_domain_requires_a_certificate(self):
+        import argparse
+
+        for domain, certificate in (("coolstercodes.com", None), (None, "certificate"), ("", "certificate")):
+            with self.subTest(domain=domain, certificate=certificate), self.assertRaisesRegex(ValueError, "must"):
+                infrastructure.create_change_set(argparse.Namespace(
+                    kind="site", domain=domain, certificate_arn=certificate,
+                ))
 
 class DeploymentTest(unittest.TestCase):
     def setUp(self):

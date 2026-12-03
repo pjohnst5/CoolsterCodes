@@ -15,8 +15,31 @@ Parameters:
     Type: String
     Default: ""
     Description: Existing token.actions.githubusercontent.com provider ARN, or empty to create one.
+  CustomDomainName:
+    Type: String
+    Default: ""
+    AllowedPattern: "(^$)|([a-z0-9][a-z0-9.-]*\\.[a-z]{2,63})"
+    Description: Canonical domain; also serves and redirects www to this hostname.
+  DomainCertificateArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "(^$)|(arn:aws:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]{36})"
+    Description: Issued us-east-1 ACM certificate covering the domain and www.
+
+Rules:
+  DomainRequiresCertificate:
+    Assertions:
+      - Assert: !Or
+          - !And
+              - !Equals [!Ref CustomDomainName, ""]
+              - !Equals [!Ref DomainCertificateArn, ""]
+          - !And
+              - !Not [!Equals [!Ref CustomDomainName, ""]]
+              - !Not [!Equals [!Ref DomainCertificateArn, ""]]
+        AssertDescription: Set CustomDomainName and DomainCertificateArn together, or leave both empty.
 
 Conditions:
+  CustomDomainEnabled: !Not [!Equals [!Ref DomainCertificateArn, ""]]
   GitHubDeploymentEnabled: !Equals [!Ref EnableGitHubDeployment, "true"]
   CreateOIDCProvider: !And
     - !Condition GitHubDeploymentEnabled
@@ -83,7 +106,7 @@ Resources:
       FunctionConfig:
         Comment: Preserve extensionless Go-generated article and tag routes.
         Runtime: cloudfront-js-2.0
-      FunctionCode: "__CLOUDFRONT_FUNCTION_CODE__"
+      FunctionCode: !Sub "__CLOUDFRONT_FUNCTION_CODE__"
   SiteCachePolicy:
     Type: AWS::CloudFront::CachePolicy
     Properties:
@@ -128,8 +151,16 @@ Resources:
         HttpVersion: http2and3
         IPV6Enabled: true
         PriceClass: PriceClass_100
-        ViewerCertificate:
-          CloudFrontDefaultCertificate: true
+        Aliases: !If
+          - CustomDomainEnabled
+          - [!Ref CustomDomainName, !Sub "www.${CustomDomainName}"]
+          - !Ref AWS::NoValue
+        ViewerCertificate: !If
+          - CustomDomainEnabled
+          - AcmCertificateArn: !Ref DomainCertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
         Origins:
           - Id: site
             DomainName: !GetAtt SiteBucket.RegionalDomainName
@@ -159,6 +190,9 @@ Resources:
             CachedMethods: [GET, HEAD]
             Compress: true
             CachePolicyId: !Ref MediaCachePolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt RewriteFunction.FunctionARN
           - PathPattern: /content/pages/*
             TargetOriginId: media
             ViewerProtocolPolicy: redirect-to-https
@@ -166,6 +200,9 @@ Resources:
             CachedMethods: [GET, HEAD]
             Compress: true
             CachePolicyId: !Ref MediaCachePolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt RewriteFunction.FunctionARN
           - PathPattern: /content/images/*
             TargetOriginId: media
             ViewerProtocolPolicy: redirect-to-https
@@ -173,6 +210,9 @@ Resources:
             CachedMethods: [GET, HEAD]
             Compress: true
             CachePolicyId: !Ref MediaCachePolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt RewriteFunction.FunctionARN
           - PathPattern: /wp-content/uploads/*
             TargetOriginId: media
             ViewerProtocolPolicy: redirect-to-https
@@ -180,6 +220,9 @@ Resources:
             CachedMethods: [GET, HEAD]
             Compress: true
             CachePolicyId: !Ref MediaCachePolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt RewriteFunction.FunctionARN
           - PathPattern: "*.pdf"
             TargetOriginId: media
             ViewerProtocolPolicy: redirect-to-https
@@ -187,6 +230,9 @@ Resources:
             CachedMethods: [GET, HEAD]
             Compress: true
             CachePolicyId: !Ref MediaCachePolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt RewriteFunction.FunctionARN
           - PathPattern: "*.zip"
             TargetOriginId: media
             ViewerProtocolPolicy: redirect-to-https
@@ -194,6 +240,9 @@ Resources:
             CachedMethods: [GET, HEAD]
             Compress: true
             CachePolicyId: !Ref MediaCachePolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt RewriteFunction.FunctionARN
         CustomErrorResponses:
           - ErrorCode: 403
             ResponseCode: 404
@@ -298,6 +347,11 @@ Outputs:
   DistributionId:
     Value: !Ref Distribution
   SiteURL:
+    Value: !If
+      - CustomDomainEnabled
+      - !Sub "https://${CustomDomainName}"
+      - !Sub "https://${Distribution.DomainName}"
+  CloudFrontURL:
     Value: !Sub "https://${Distribution.DomainName}"
   DeploymentRoleArn:
     Condition: GitHubDeploymentEnabled
