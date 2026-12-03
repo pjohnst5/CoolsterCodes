@@ -32,16 +32,19 @@ def validate(target, media_base):
     for page in target.rglob("*.html"):
         text = page.read_text()
         count += 1
-        if "blob.core.windows.net" in text or "ws://localhost:" in text:
-            errors.append(f"{page.name}: Azure media or development websocket present")
+        if "ws://localhost:" in text:
+            errors.append(f"{page.name}: development websocket present")
         parser = References()
         parser.feed(text)
         for value in parser.urls:
             url = urlsplit(value)
+            path = unquote(url.path)
+            is_media = path.startswith(("/content/articles/", "/content/pages/", "/content/images/", "/wp-content/"))
+            if is_media and (url.scheme or url.netloc) and (url.scheme, url.netloc) != (base.scheme, base.netloc):
+                errors.append(f"{page.name}: media outside configured origin: {value}")
             if url.scheme or url.netloc or not url.path.startswith("/"):
                 continue
-            path = unquote(url.path)
-            if path.startswith(("/content/articles/", "/content/pages/", "/content/images/", "/wp-content/")):
+            if is_media:
                 errors.append(f"{page.name}: media must use the configured absolute media origin: {path}")
                 continue
             candidate = target / path.lstrip("/")

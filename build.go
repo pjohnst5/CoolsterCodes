@@ -46,10 +46,8 @@ const (
 	MaxImageHeight = 1200
 	ImageQuality   = 85
 
-	// DefaultMediaBaseURL keeps Azure builds working during the parallel launch.
-	// AWS builds set MEDIA_BASE_URL to the CloudFront root. Object keys mirror
-	// repository paths (e.g. content/articles/<slug>/img.png).
-	DefaultMediaBaseURL = "https://coolstercodes.blob.core.windows.net/public"
+	// Object keys mirror repository paths (e.g. content/articles/<slug>/img.png).
+	DefaultMediaBaseURL = "https://coolstercodes.com"
 )
 
 //////////////////////////////////////////////////////////////////////////////

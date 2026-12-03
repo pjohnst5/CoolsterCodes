@@ -34,8 +34,8 @@ func TestExtImageTarget(t *testing.T) {
 
 func TestAbsoluteAssetURL(t *testing.T) {
 	require.Equal(t,
-		"https://coolstercodes.blob.core.windows.net/public/content/images/CoolsterCodes.jpg",
-		absoluteAssetURL("https://coolstercodes.com", "https://coolstercodes.blob.core.windows.net/public/content/images/CoolsterCodes.jpg"),
+		"https://example.cloudfront.net/content/images/CoolsterCodes.jpg",
+		absoluteAssetURL("https://coolstercodes.com", "https://example.cloudfront.net/content/images/CoolsterCodes.jpg"),
 	)
 	require.Equal(t,
 		"https://coolstercodes.com/content/images/CoolsterCodes.jpg",
@@ -49,6 +49,13 @@ func TestCloudFrontMediaURLs(t *testing.T) {
 	require.Equal(t, "https://example.cloudfront.net/content/articles/test/photo.png",
 		joinMediaURL(mediaURL("content/articles/test")+"/", "./photo.png"))
 	require.Equal(t, "https://example.cloudfront.net/content/images/favicon.png", getLocals(nil)["FavIcon"])
+}
+
+func TestDefaultMediaURLs(t *testing.T) {
+	t.Setenv("MEDIA_BASE_URL", "")
+	require.Equal(t, "https://coolstercodes.com/content/articles/test/photo.png",
+		mediaURL("content/articles/test/photo.png"))
+	require.Equal(t, "https://coolstercodes.com/content/images/favicon.png", getLocals(nil)["FavIcon"])
 }
 
 func TestLexicographicBase32(t *testing.T) {
@@ -133,7 +140,7 @@ func TestInsertOrReplacePage(t *testing.T) {
 
 func TestArticleOpenGraphImageUsesMediaURLDirectly(t *testing.T) {
 	var buf bytes.Buffer
-	articleImage := "https://coolstercodes.blob.core.windows.net/public/content/articles/test/test.jpg"
+	articleImage := "https://example.cloudfront.net/content/articles/test/test.jpg"
 	locals := getLocals(map[string]interface{}{
 		"Article": Article{
 			Title: "Test Article",

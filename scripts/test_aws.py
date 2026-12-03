@@ -1,6 +1,4 @@
-import base64
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
@@ -21,7 +19,6 @@ def load_script(name):
     return module
 
 
-migration = load_script("migrate-media-to-s3")
 infrastructure = load_script("aws-infra")
 artifact = load_script("validate-site")
 
@@ -35,105 +32,6 @@ def create_artifact(target):
     }))
 
 
-class MediaMigrationTest(unittest.TestCase):
-    def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="coolstercodes-test-")
-        self.addCleanup(self.directory.cleanup)
-        self.staging = Path(self.directory.name)
-        self.data = b"published bytes, not optimized again"
-        self.key = "content/articles/test/clip.MOV"
-        self.inventory = [{
-            "name": self.key,
-            "properties": {
-                "etag": '"source-version"',
-                "contentLength": len(self.data),
-                "contentSettings": {
-                    "contentType": "video/quicktime",
-                    "contentMd5": base64.b64encode(
-                        hashlib.md5(self.data, usedforsecurity=False).digest()
-                    ).decode(),
-                },
-            },
-        }]
-        self.objects = {}
-        self.uploads = 0
-        self.corrupt_download = False
-
-    def fake_command(self, *args):
-        self.assertEqual(args[:4], ("az", "storage", "blob", "download"))
-        self.assertIn("--if-match", args)
-        Path(args[args.index("--file") + 1]).write_bytes(self.data)
-        return {}
-
-    def fake_aws(self, service, operation, *args):
-        if (service, operation) == ("sts", "get-caller-identity"):
-            return {"Account": "test"}
-        self.assertEqual(service, "s3api")
-        if operation == "list-objects-v2":
-            return {"Contents": [{"Key": key} for key in self.objects]}
-        key = args[args.index("--key") + 1]
-        if operation == "head-object":
-            return self.objects[key]["headers"]
-        if operation == "put-object":
-            self.uploads += 1
-            self.objects[key] = {
-                "data": Path(args[args.index("--body") + 1]).read_bytes(),
-                "headers": {
-                    "ContentType": args[args.index("--content-type") + 1],
-                    "CacheControl": args[args.index("--cache-control") + 1],
-                    "Metadata": json.loads(args[args.index("--metadata") + 1]),
-                },
-            }
-            return {}
-        if operation == "get-object":
-            content = b"corrupted" if self.corrupt_download else self.objects[key]["data"]
-            Path(args[-1]).write_bytes(content)
-            return self.objects[key]["headers"]
-        self.fail(f"Unexpected AWS operation: {operation}")
-
-    def run_migration(self, inventories=None):
-        import argparse
-
-        args = argparse.Namespace(
-            staging_dir=self.staging, account="source", container="public", bucket="media", workers=2,
-        )
-        with (
-            patch.object(migration, "azure_inventory", side_effect=inventories or [self.inventory, self.inventory]),
-            patch.object(migration, "command", side_effect=self.fake_command),
-            patch.object(migration, "aws", side_effect=self.fake_aws),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            migration.migrate(args)
-
-    def test_copies_all_bytes_and_headers_and_resumes_without_overwriting(self):
-        self.run_migration()
-        self.assertEqual(self.objects[self.key]["data"], self.data)
-        self.assertEqual(self.objects[self.key]["headers"]["ContentType"], "video/quicktime")
-        self.assertTrue(json.loads((self.staging / "report.json").read_text())["complete"])
-        self.run_migration()
-        self.assertEqual(self.uploads, 1)
-
-    def test_remote_corruption_is_not_accepted(self):
-        self.corrupt_download = True
-        with self.assertRaisesRegex(ValueError, "Byte verification failed"):
-            self.run_migration()
-
-    def test_source_changes_require_a_new_verified_run(self):
-        with self.assertRaisesRegex(ValueError, "Azure changed"):
-            self.run_migration([self.inventory, []])
-        self.assertFalse(json.loads((self.staging / "report.json").read_text())["complete"])
-
-    def test_rejects_empty_source(self):
-        with self.assertRaisesRegex(ValueError, "inventory is empty"):
-            self.run_migration([[]])
-        self.assertEqual(self.uploads, 0)
-
-    def test_rejects_escaping_blob_keys(self):
-        for key in ("../escape", "/absolute", "content/../../escape", "content\\escape"):
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                migration.staging_path(self.staging, key)
-
-
 class ArtifactValidationTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="coolstercodes-artifact-")
@@ -145,11 +43,25 @@ class ArtifactValidationTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             artifact.validate(self.target, "https://example.cloudfront.net")
 
-    def test_rejects_stale_azure_search_index(self):
+    def test_rejects_search_images_outside_configured_origin(self):
         (self.target / "content/index.json").write_text(json.dumps({
-            "test": {"img": "https://old.blob.core.windows.net/public/image.png"},
+            "test": {"img": "https://old.example.com/content/images/image.png"},
         }))
         with self.assertRaisesRegex(ValueError, "Search index has media outside"):
+            artifact.validate(self.target, "https://example.cloudfront.net")
+
+    def test_rejects_html_media_outside_configured_origin(self):
+        for origin in ("https://old.example.com", "//old.example.com", "http://example.cloudfront.net"):
+            with self.subTest(origin=origin):
+                (self.target / "index.html").write_text(f'<img src="{origin}/content/images/image.png">')
+                with self.assertRaisesRegex(ValueError, "media outside configured origin"):
+                    artifact.validate(self.target, "https://example.cloudfront.net")
+
+    def test_accepts_html_media_on_configured_origin(self):
+        (self.target / "index.html").write_text(
+            '<img src="https://example.cloudfront.net/content/images/image.png">'
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
             artifact.validate(self.target, "https://example.cloudfront.net")
 
     def test_rejects_missing_css_or_development_output(self):

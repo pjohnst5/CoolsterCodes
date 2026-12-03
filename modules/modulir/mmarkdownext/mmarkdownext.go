@@ -23,7 +23,7 @@ import (
 type RenderOptions struct {
 	// ImgDir is the path to the images. It can be an absolute file path
 	// (e.g. "/content/images/hey") or an absolute URL
-	// (e.g. "https://coolstercodes.blob.core.windows.net/public/content/articles/hey").
+	// (e.g. "https://coolstercodes.com/content/articles/hey").
 	ImgDir string
 }
 
