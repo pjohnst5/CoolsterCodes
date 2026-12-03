@@ -5,8 +5,7 @@ HTML, CSS, JavaScript, and search index from a private S3 site bucket, and media
 from a separate private S3 bucket. There is no running Go server in AWS.
 
 The initial address is `https://<distribution>.cloudfront.net`. The custom-domain
-cutover below keeps the existing DNS provider and leaves Azure available for
-rollback.
+setup below keeps the existing DNS provider.
 
 ## Account and local credentials
 
@@ -73,30 +72,12 @@ and versioning, and are retained on stack deletion/replacement. CloudFront OAC
 signs HTTPS requests to the S3 REST origins. Public bucket ACLs and S3 website
 endpoints are not used.
 
-## One-time media transfer
+## Published media
 
 Git does not contain media. The laptop is not the source of truth for the
-published collection: the Azure `public` blob container includes site icons and
-other objects absent locally. Do not initialize AWS by syncing only local files.
-
-```sh
-az login
-python3 scripts/migrate-media-to-s3.py \
-  --bucket '<MediaBucket output>' \
-  --staging-dir "$HOME/Library/Caches/CoolsterCodes/azure-to-s3"
-```
-
-Use the existing authorized Azure subscription if there are multiple subscriptions.
-The utility lists all blobs, downloads the current ETag-pinned version of each,
-preserves bytes/keys/content types, uploads to S3, downloads each destination for
-SHA-256 verification, and checks that Azure did not change during the run.
-It does not delete source or destination objects or change Git tracking.
-
-Interrupted runs are safe to repeat: unchanged uploads are skipped, but every
-destination is byte-verified. A report has `"complete": true` only after a fully
-verified run. The report and downloaded source files remain in the private
-staging directory; retain them through acceptance. Remove only that explicitly
-identified directory when no longer needed.
+published collection: the S3 media bucket includes site icons and other objects
+absent locally. Preserve the existing bucket and its versioned objects; do not
+reconstruct the published collection by syncing only local files.
 
 The site/media origins are separated with CloudFront behaviors:
 
@@ -107,8 +88,8 @@ The site/media origins are separated with CloudFront behaviors:
 
 At inspection, an old article referenced
 `/wp-content/uploads/2022/12/render_post.pdf`. That URL already returned 404 on
-the current site, and that file was not in the Azure blob inventory. This is a
-pre-existing missing asset, not a file the migration utility can recover.
+the current site, and that file was absent from the published media inventory.
+This is a pre-existing missing asset.
 If the source PDF is recovered, upload it at that key in the media bucket.
 
 ## Writing and uploading new media
@@ -119,7 +100,7 @@ export MEDIA_BASE_URL='<SiteURL output>'
 export ABSOLUTE_URL=https://coolstercodes.com
 make install
 coolstercodes sync-media --dry-run
-# Inspect differences against the verified transfer report before the first upload.
+# Inspect differences against the published S3 objects before uploading.
 make sync-media
 make dev
 ```
@@ -138,9 +119,9 @@ treated as MD5 checksums. Objects are never deleted.
 
 **Reconcile before the first local upload.** Existing local files may be stale
 or differ from the already-optimized published bytes. Compare the dry-run
-differences and the migration report; recover the verified source bytes for
+differences against the published S3 objects; recover the published bytes for
 files that should remain unchanged. Do not blindly overwrite existing local
-files or migrated media. The sync command intentionally updates changed keys.
+files or published media. The sync command intentionally updates changed keys.
 
 Local upload credentials need `s3:ListBucket` on the media bucket and
 `s3:GetObject`/`s3:PutObject` on its objects. They do not need media deletion.
@@ -175,10 +156,10 @@ tar -czhf /path/outside/repository/site-release.tar.gz -C "$TARGET_DIR" .
 make deploy-aws
 ```
 
-The site URL is also the media origin; do not append Azure's old `/public` prefix.
+The site URL is also the media origin; do not append a `/public` prefix.
 Keep `ABSOLUTE_URL` on `https://coolstercodes.com` for canonical and share URLs
-during parallel operation. Navigation and search links remain relative.
-The Azure workflow explicitly retains its own Azure media base.
+when using the generated CloudFront hostname. Navigation and search links remain
+relative. Without `MEDIA_BASE_URL`, builds use `https://coolstercodes.com`.
 
 Publication dereferences generated CSS/JS symlinks, refreshes delivery metadata,
 uploads static dependencies before HTML, and waits for CloudFront invalidation.
@@ -242,12 +223,8 @@ publish. The workflow saves a dereferenced `site.tar.gz` artifact before obtaini
 short-lived OIDC credentials, and AWS deployments are serialized.
 
 Before enabling automatic publication, configure the exact main-only OIDC
-subject above and remove the temporary migration-branch trust. GitHub requires
+subject above and remove any temporary non-production branch trust. GitHub requires
 the workflow on the default branch before manual dispatch is available.
-
-The separate Azure deployment remains enabled on `main` while the custom domain
-still uses Azure. Disable Azure publication separately during the agreed cutover;
-enabling AWS publication does not delete or disable any Azure resources.
 
 ## Verification and rollback
 
@@ -265,7 +242,7 @@ Verify the actual CloudFront hostname: homepage, article, about, tag index/tag,
 search, CSS/JS, logos, PDF embedding, videos and seeking, HTTP-to-HTTPS redirects,
 trailing-slash redirects with queries, missing-page/media 404s, correct headers,
 and unauthenticated S3 rejection. Verify every published media key/hash, not just
-one image. Ensure newly generated output no longer requests Azure media.
+one image. Ensure generated output uses the configured media origin.
 
 For rollback, download a known-good `site.tar.gz` release artifact, inspect it,
 extract it into a fresh release directory, set `TARGET_DIR` to that directory,
@@ -278,7 +255,7 @@ automatic consistent multi-file rollback.
 The authoritative DNS provider is Namecheap. Keep its nameservers and existing
 email records; neither Route 53 nor Cloudflare is required. Preserve the current
 `@` and `www` record types, targets, and TTLs before changing web traffic. A resolved
-Azure IP is not a reliable replacement for an existing ALIAS target.
+IP is not a reliable replacement for an existing ALIAS target.
 
 ### Request and validate the certificate
 
@@ -358,22 +335,16 @@ the public result without flushing a shared machine's DNS cache.
 
 Leave `AWS_MEDIA_BASE_URL` on the generated CloudFront hostname during cutover.
 Only after DNS reaches AWS, set it to `https://coolstercodes.com` and publish a
-fresh production build; changing it earlier can send media requests to Azure.
+fresh production build; changing it earlier can send media requests to the wrong host.
 For local authoring, update `MEDIA_BASE_URL` to the same permanent URL.
 
 If the cutover fails, restore the saved Namecheap web records. If generated
 pages already use the permanent media hostname, first restore a known-good
 release using the generated CloudFront media base. Leave the AWS aliases and
-certificate attached while investigating; no Azure resources need deletion.
+certificate attached while investigating.
 
-## Azure retirement remains separate
+## Resource retention
 
-Retain the Azure deployment and rollback path until the custom domain is
-accepted. Removing Azure workflows, credentials, and resources is a separate,
-explicit cleanup, not part of changing DNS.
-
-Old Azure blob URLs may have external consumers. Agree on a compatibility
-period before deleting Azure storage, even after this blog uses AWS exclusively.
 Deleting CloudFormation stacks retains the S3 buckets and their versioned data;
 retained buckets still incur costs. Final deletion is a separate reviewed,
 destructive operation and must include historical versions deliberately.

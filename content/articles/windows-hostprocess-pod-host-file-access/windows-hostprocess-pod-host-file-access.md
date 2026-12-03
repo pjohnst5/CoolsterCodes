@@ -13,112 +13,15 @@ HostProcess pods are great for privileged access to host files [without manual p
 
 > [Source code](https://github.com/coolstercodes/Tutorials/tree/main/tutorials/windows-hostprocess-pod-host-file-access)
 
-## Create a HostProcess capable Kubernetes cluster
+## Prepare a HostProcess capable Kubernetes cluster
 
-First we will create a HostProcess capable Kubernetes cluster in Azure using [AKS-Engine](https://github.com/Azure/aks-engine#readme)
+Use a Kubernetes cluster with a Windows worker node, containerd, and HostProcess
+support enabled. Configure `kubectl` to use its context and keep credentials for
+remote access to the Windows node.
 
-Simply run `make-aks-engine-cluster.ps1` with `hostprocess-cluster.json` in the same directory, providing a valid `subscription_id`.
-
-```ps1
-$SUBSCRIPTION_ID='' # Provide a valid subscription id
-$CLUSTER_NAME='hostprocess-cluster'
-$LOCATION='westus2'
-$API_MODEL='hostprocess-cluster.json'
-
-# Creates the resource group which will house your cluster
-az group create --subscription $SUBSCRIPTION_ID --location $LOCATION --name $CLUSTER_NAME
-
-# Creates an Azure Service Principal to let AKS-Engine deploy resources (your cluster) to your resource group
-$AZSP=az ad sp create-for-rbac --name win-cluster-service-principal --role="Owner" --scopes="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$CLUSTER_NAME" -o json | ConvertFrom-Json
-$CLIENT_ID=$AZSP.appId
-$CLIENT_SECRET=$AZSP.password
-
-# Let azure permissions propogate before creating cluster
-Start-Sleep -Seconds 180
-
-# Create a hostprocess capable kubernetes cluster using AKS-Engine
-.\aks-engine deploy `
-    --subscription-id $SUBSCRIPTION_ID  `
-    --client-id $CLIENT_ID `
-    --client-secret $CLIENT_SECRET `
-    --resource-group $CLUSTER_NAME `
-    --dns-prefix $CLUSTER_NAME `
-    --location $LOCATION `
-    --api-model $API_MODEL `
-    --force-overwrite
-```
-
-``` json
-{
-    "apiVersion": "vlabs",
-    "properties": {
-        "orchestratorProfile": {
-            "orchestratorType": "Kubernetes",
-            "orchestratorRelease": "1.23",
-            "kubernetesConfig": {
-                "networkPlugin": "azure",
-                "apiServerConfig": {
-                    "--feature-gates": "WindowsHostProcessContainers=true"
-                },
-                "kubeletConfig": {
-                    "--feature-gates": "WindowsHostProcessContainers=true"
-                },
-                "containerRuntime": "containerd",
-                "windowsContainerdURL": "https://github.com/kubernetes-sigs/sig-windows-tools/releases/download/windows-containerd-nightly/windows-containerd.tar.gz",
-                "loadBalancerSku": "basic"
-            }
-        },
-        "masterProfile": {
-            "count": 1,
-            "vmSize": "Standard_D2_v2",
-            "availabilityProfile": "AvailabilitySet",
-            "platformUpdateDomainCount": 1
-        },
-        "agentPoolProfiles": [
-            {
-                "name": "windowspool",
-                "count": 1,
-                "vmSize": "Standard_D8s_v3",
-                "availabilityProfile": "VirtualMachineScaleSets",
-                "osType": "Windows",
-                "enableVMSSNodePublicIP": true
-            }
-        ],
-        "windowsProfile": {
-            "adminUsername": "azureuser",
-            "adminPassword": "password1234$",
-            "sshEnabled": true,
-            "enableAutomaticUpdates": true,
-            "WindowsPublisher": "microsoft-aks",
-            "WindowsOffer": "aks-windows",
-            "WindowsSku": "2019-datacenter-core-ctrd-2108",
-            "imageVersion": "17763.2061.210830"
-        },
-        "linuxProfile": {
-            "adminUsername": "azureuser",
-            "ssh": {
-                "publicKeys": [
-                    {
-                        "keyData": ""
-                    }
-                ]
-            }
-        }
-    }
-}
-```
-
-### Requirements
-
-- Kubernetes version `1.23` or higher is required for HostProcess pods to work on the cluster.
-- Containerd version `1.6` or higher
-
-- `"--feature-gates": "WindowsHostProcessContainers=true"` is required in both the `apiServerConfig` as well as `kubeletConfig` of the Kubernetes cluster.
-
-After you run `make-aks-engine-cluster.ps1` you will hopefully see successful output:
-
-![](./hostprocesscluster.png)
-*Creating a Windows HostProcess pod capable Kubernetes cluster using AKS-Engine*
+The manifest below uses `registry.example.com` as a placeholder. Tag and push the
+built image to your own registry, then replace that hostname in the manifest.
+Match the Windows container base image to the node's supported Windows version.
 
 ## Make a HostProcess pod
 
@@ -199,11 +102,9 @@ We will RDP to the Windows VM and create a file called `hostfile.txt` that simpl
 
 We do this simply to demonstrate how the HostProcess pod will be able to read and write to this file.
 
-![](./rdp.png)
-*Download RDP file to Windows VM*
-
-![](./password.png)
-*Use credentials from hostprocess-cluster.json to connect*
+Connect using the Windows node's RDP address and credentials. The example below
+uses `C:\users\Example\hostfile.txt`; replace `Example` with your Windows username
+both when creating the file and in the pod arguments.
 
 ![](./hosfile.png)
 *Create a text file*
@@ -236,18 +137,18 @@ spec:
   hostNetwork: true
   containers:
   - name: winpodfilemount
-    image: coolstercodes.azurecr.io/windowspodfilemount:v1.0.0
+    image: registry.example.com/windowspodfilemount:v1.0.0
     imagePullPolicy: Always
-    args: ["C:\\users\\azureuser\\hostfile.txt", "C:\\users\\azureuser\\hostfile.txt"]
+    args: ["C:\\users\\Example\\hostfile.txt", "C:\\users\\Example\\hostfile.txt"]
     command: ["%CONTAINER_SANDBOX_MOUNT_POINT%/usr/local/bin/app.exe"]
 ```
 
 ```bash
-.\kubectl --kubeconfig .\_output\hostprocess-cluster\kubeconfig\kubeconfig.westus2.json apply -f hostprocesspod.yaml
+kubectl apply -f hostprocesspod.yaml
 ```
 
 ```bash
-.\kubectl --kubeconfig .\_output\hostprocess-cluster\kubeconfig\kubeconfig.westus2.json logs hostprocesspod
+kubectl logs hostprocesspod
 ```
 
 Upon deployment using the above `kubectl` command, and inspecting the logs we’ll see:

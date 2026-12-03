@@ -121,11 +121,6 @@ You must also ensure that Docker Desktop is using Windows Containers:
 ![](./windows-containers.png)
 *Ensure Docker Desktop is using Windows Containers*
 
-If you need quick access to a Windows 10 Enterprise machine, you can create one in [Azure Portal](https://azure.microsoft.com/en-us/features/azure-portal/)
-
-![](./create-windows-10-VM.jpg)
-*Creating a Windows Enterprise machine in Azure Portal if need be*
-
 ## Run image
 
 ```bash

@@ -17,100 +17,11 @@ Alternatively, if you’re not trying to read/edit an existing host file, you ca
 
 Step one is to create or have access to a Kubernetes cluster with a Windows node.
 
-One way to do this is to use [AKS Engine](https://github.com/Azure/aks-engine#readme), which sets up all the infrastructure for your Kubernetes cluster in Azure.
+Configure `kubectl` to use that cluster's context. Match the Windows container
+base image to the node's supported Windows version.
 
-`make-aks-engine-cluster.ps1` along with `win-cluster.json` will do this for you.
-
-All you need to provide is the subscription id you wish to deploy to:
-
-```ps1
-$SUBSCRIPTION_ID=''
-$CLUSTER_NAME='win-cluster'
-$LOCATION='westus2'
-$API_MODEL='win-cluster.json'
-
-# Creates the resource group which will house your cluster
-az group create --subscription $SUBSCRIPTION_ID --location $LOCATION --name $CLUSTER_NAME
-
-# Creates an Azure Service Principal to let AKS-Engine deploy resources (your cluster) to your resource group
-$AZSP=az ad sp create-for-rbac --name win-cluster-service-principal --role="Owner" --scopes="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$CLUSTER_NAME" -o json | ConvertFrom-Json
-$CLIENT_ID=$AZSP.appId
-$CLIENT_SECRET=$AZSP.password
-
-# Let azure permissions propogate before creating cluster
-Start-Sleep -Seconds 180
-
-# Create a hostprocess capable kubernetes cluster using AKS-Engine
-.\aks-engine deploy `
-    --subscription-id $SUBSCRIPTION_ID  `
-    --client-id $CLIENT_ID `
-    --client-secret $CLIENT_SECRET `
-    --resource-group $CLUSTER_NAME `
-    --dns-prefix $CLUSTER_NAME `
-    --location $LOCATION `
-    --api-model $API_MODEL `
-    --force-overwrite
-
-```
-
-``` json
-{
-   "apiVersion": "vlabs",
-   "properties": {
-      "orchestratorProfile": {
-         "orchestratorType": "Kubernetes",
-         "orchestratorRelease": "1.23",
-         "kubernetesConfig": {
-            "networkPlugin": "azure",
-            "containerRuntime": "containerd",
-            "windowsContainerdURL": "https://github.com/kubernetes-sigs/sig-windows-tools/releases/download/windows-containerd-nightly/windows-containerd.tar.gz",
-            "loadBalancerSku": "basic"
-         }
-      },
-      "masterProfile": {
-         "count": 1,
-         "vmSize": "Standard_D2_v2",
-         "availabilityProfile": "AvailabilitySet",
-         "platformUpdateDomainCount": 1
-      },
-      "agentPoolProfiles": [
-         {
-            "name": "windowspool",
-            "count": 1,
-            "vmSize": "Standard_D8s_v3",
-            "availabilityProfile": "VirtualMachineScaleSets",
-            "osType": "Windows",
-            "enableVMSSNodePublicIP": true
-         }
-      ],
-      "windowsProfile": {
-         "adminUsername": "azureuser",
-         "adminPassword": "password1234$",
-         "sshEnabled": true,
-         "enableAutomaticUpdates": true,
-         "WindowsPublisher": "microsoft-aks",
-         "WindowsOffer": "aks-windows",
-         "WindowsSku": "2019-datacenter-core-ctrd-2108",
-         "imageVersion": "17763.2061.210830"
-      },
-      "linuxProfile": {
-         "adminUsername": "azureuser",
-         "ssh": {
-            "publicKeys": [
-               {
-                  "keyData": ""
-               }
-            ]
-         }
-      }
-   }
-}
-```
-
-After execution you will hopefully see:
-
-![](./winclusterdeploy.png)
-*Deploying a windows Kubernetes cluster using AKS Engine*
+The manifests below use `registry.example.com` as a placeholder. Tag and push the
+built image to your own registry, then replace that hostname in the manifests.
 
 ## RDP and create host text file
 
@@ -118,15 +29,9 @@ Next we’ll RDP to the Windows agent node and create a text file.
 
 This is just to demonstrate how the pod will be able to read and write files from/to the host.
 
-To do this navigate to your Kubernetes agent node in Azure Portal:
-
-![](./rdp1.png)
-
-![](./rdp2.png)
-
-![](./rdp3.png)
-
-And RDP using the credentials found in `win-cluster.json`
+Connect using the Windows node's RDP address and credentials. The example uses
+`C:\users\Example` as the host directory; replace `Example` with your Windows
+username in the commands and manifest below.
 
 Finally, execute notepad `hostfile.txt` and type a funny message:
 
@@ -142,10 +47,10 @@ Normal Windows pods can’t run as “privileged” pods, so we have to do this 
 For the time being, we have to give the right permissions:
 
 ```cmd
-icacls C:\users\azureuser /grant BUILTIN\Users:(OI)(CI)(F) /t
+icacls C:\users\Example /grant BUILTIN\Users:(OI)(CI)(F) /t
 ```
 
-This command will give the directory `C:\users\azureuser` and all files/directories in it the permissions necessary for the pod to be able to read and write files.
+This command will give the directory `C:\users\Example` and all files/directories in it the permissions necessary for the pod to be able to read and write files.
 
 `(OI)` and `(CI)` means that all future files in this directory will have these permissions, and `(F)` means full access. `/t` means recursively. The `BUILTIN\Users` is the group the pod will be a part of. Read more [here](https://docs.microsoft.com/en-us/windows-server/administration/windows-commands/icacls) if you’re interested.
 
@@ -228,7 +133,7 @@ func main() {
 Next we deploy the app in a Windows pod with the host file system mounted as a volume.
 
 ```ps1
-.\kubectl --kubeconfig .\_output\win-cluster\kubeconfig\kubeconfig.westus2.json apply -f windowspodfilemount.yaml
+kubectl apply -f windowspodfilemount.yaml
 ```
 
 ```yaml
@@ -241,7 +146,7 @@ spec:
     kubernetes.io/os: windows
   containers:
   - name: winpodfilemount
-    image: coolstercodes.azurecr.io/windowspodfilemount:v1.0.0
+    image: registry.example.com/windowspodfilemount:v1.0.0
     imagePullPolicy: Always
     args: ["C:\\hostfilemount\\hostfile.txt", "C:\\hostfilemount\\hostfile.txt"]
     volumeMounts:
@@ -250,7 +155,7 @@ spec:
   volumes:
     - name: hostfilemount
       hostPath:
-        path: /users/azureuser
+        path: /users/Example
         type: Directory
 ```
 
@@ -262,7 +167,7 @@ After deployment you should see something like:
 And finally view the logs with:
 
 ```ps1
-.\kubectl --kubeconfig .\_output\win-cluster\kubeconfig\kubeconfig.westus2.json logs winpodfilemount
+kubectl logs winpodfilemount
 ```
 
 ![](./logs.png)
@@ -280,7 +185,7 @@ Now you can RDP back onto the Windows agent node and see the updated `hostfile.t
 If you’re just trying to write to the host and it doesn’t need to be an existing directory, you could alternatively use `windowspodfilemount_alternative.yaml`, which creates a new directory on the host which the pod has full access to.
 
 ```ps1
-.\kubectl --kubeconfig .\_output\win-cluster\kubeconfig\kubeconfig.westus2.json apply -f windowspodfilemount_alternative.yaml
+kubectl apply -f windowspodfilemount_alternative.yaml
 ```
 
 ```yaml
@@ -293,7 +198,7 @@ spec:
     kubernetes.io/os: windows
   containers:
   - name: winpodfilemount
-    image: coolstercodes.azurecr.io/windowspodfilemount:v1.0.0
+    image: registry.example.com/windowspodfilemount:v1.0.0
     imagePullPolicy: Always
     args: ["C:\\hostfilemount\\hostfile.txt", "C:\\hostfilemount\\hostfile.txt"]
     volumeMounts:
@@ -309,7 +214,7 @@ spec:
 The “read” portion of the code will error out (because there’s nothing in this new directory), but the write will succeed:
 
 ```ps1
-.\kubectl --kubeconfig .\_output\win-cluster\kubeconfig\kubeconfig.westus2.json logs winpodfilemount
+kubectl logs winpodfilemount
 ```
 
 ![](./alternativelogs.png)
