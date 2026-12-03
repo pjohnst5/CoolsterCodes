@@ -13,14 +13,100 @@ ConfigMaps let you specify configuration values of an application as part of the
 
 > [Source code](https://github.com/coolstercodes/Tutorials/tree/main/tutorials/configmap-file-mount-windows-kubernetes)
 
-## Prepare a Windows Kubernetes cluster
+## Create a Windows Kubernetes cluster
 
-Use a Kubernetes cluster with a Windows worker node and configure `kubectl` to
-use its context. The Windows container base image must match the node's supported
-Windows version.
+We will use [AKS Engine](https://github.com/Azure/aks-engine#readme) to create a Windows Kubernetes cluster.
 
-The manifests below use `registry.example.com` as a placeholder. Tag and push the
-built image to your own registry, then replace that hostname in the manifest.
+`make-aks-engine-cluster.ps1` along with win-cluster.json will create a Windows Kubernetes cluster for you in Azure. All you need to provide is a `$SUBSCRIPTION_ID`.
+
+```ps1
+$SUBSCRIPTION_ID=''
+$CLUSTER_NAME='win-cluster'
+$LOCATION='westus2'
+$API_MODEL='win-cluster.json'
+
+# Creates the resource group which will house your cluster
+az group create --subscription $SUBSCRIPTION_ID --location $LOCATION --name $CLUSTER_NAME
+
+# Creates an Azure Service Principal to let AKS-Engine deploy resources (your cluster) to your resource group
+$AZSP=az ad sp create-for-rbac --name win-cluster-service-principal --role="Owner" --scopes="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$CLUSTER_NAME" -o json | ConvertFrom-Json
+$CLIENT_ID=$AZSP.appId
+$CLIENT_SECRET=$AZSP.password
+
+# Let azure permissions propogate before creating cluster
+Start-Sleep -Seconds 180
+
+# Create a hostprocess capable kubernetes cluster using AKS-Engine
+.\aks-engine deploy `
+    --subscription-id $SUBSCRIPTION_ID  `
+    --client-id $CLIENT_ID `
+    --client-secret $CLIENT_SECRET `
+    --resource-group $CLUSTER_NAME `
+    --dns-prefix $CLUSTER_NAME `
+    --location $LOCATION `
+    --api-model $API_MODEL `
+    --force-overwrite
+
+```
+
+```json
+{
+   "apiVersion": "vlabs",
+   "properties": {
+      "orchestratorProfile": {
+         "orchestratorType": "Kubernetes",
+         "orchestratorRelease": "1.23",
+         "kubernetesConfig": {
+            "networkPlugin": "azure",
+            "containerRuntime": "containerd",
+            "windowsContainerdURL": "https://github.com/kubernetes-sigs/sig-windows-tools/releases/download/windows-containerd-nightly/windows-containerd.tar.gz",
+            "loadBalancerSku": "basic"
+         }
+      },
+      "masterProfile": {
+         "count": 1,
+         "vmSize": "Standard_D2_v2",
+         "availabilityProfile": "AvailabilitySet",
+         "platformUpdateDomainCount": 1
+      },
+      "agentPoolProfiles": [
+         {
+            "name": "windowspool",
+            "count": 1,
+            "vmSize": "Standard_D8s_v3",
+            "availabilityProfile": "VirtualMachineScaleSets",
+            "osType": "Windows",
+            "enableVMSSNodePublicIP": true
+         }
+      ],
+      "windowsProfile": {
+         "adminUsername": "azureuser",
+         "adminPassword": "password1234$",
+         "sshEnabled": true,
+         "enableAutomaticUpdates": true,
+         "WindowsPublisher": "microsoft-aks",
+         "WindowsOffer": "aks-windows",
+         "WindowsSku": "2019-datacenter-core-ctrd-2108",
+         "imageVersion": "17763.2061.210830"
+      },
+      "linuxProfile": {
+         "adminUsername": "azureuser",
+         "ssh": {
+            "publicKeys": [
+               {
+                  "keyData": ""
+               }
+            ]
+         }
+      }
+   }
+}
+```
+
+Upon execution of the script, you should hopefully see:
+
+![](./successfuldeployment.png)
+*Deploying a Windows Kubernetes using AKS Engine*
 
 ## Build a containerized app
 
@@ -101,7 +187,7 @@ spec:
     kubernetes.io/os: windows
   containers:
   - name: configmapfilemount
-    image: registry.example.com/configmapfilemount:v1.0.0
+    image: coolstercodes.azurecr.io/configmapfilemount:v1.0.0
     imagePullPolicy: Always
     args: ["C:\\configmapdirectory\\configfile.json"]
     volumeMounts:
@@ -134,7 +220,7 @@ And finally, we pass `C:\\configmapdirectory\\configfile.json` to the container 
 To deploy this pod, we use `kubectl` like so:
 
 ```ps1
-kubectl apply -f configmapfilemount.yaml
+.\kubectl --kubeconfig .\_output\win-cluster\kubeconfig\kubeconfig.westus2.json apply -f configmapfilemount.yaml
 ```
 
 ![](./configmapcreation.png)
@@ -143,7 +229,7 @@ kubectl apply -f configmapfilemount.yaml
 Then we can check on the container logs with `kubectl` like so:
 
 ```ps1
-kubectl logs configmapfilemount
+.\kubectl --kubeconfig .\_output\win-cluster\kubeconfig\kubeconfig.westus2.json logs configmapfilemount
 ```
 
 ![](./configmapfileprint.png)

@@ -50,7 +50,7 @@ This website has a lot of features that I am proud of, namely:
 5. A basis on Markdown with my own HTML shortcuts built in!
 6. Code blocks and copy to clipboard features
 7. Auto-highlighting table of contents
-8. CI/CD through GitHub Actions with S3 and CloudFront hosting 😎
+8. CI/CD through Github Actions and integration with Azure 😎
 
 I will probably make a dedicated video about each of these features above, as they are quite technical
 

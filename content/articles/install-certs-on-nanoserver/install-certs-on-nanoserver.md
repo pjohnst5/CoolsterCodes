@@ -17,8 +17,7 @@ youtube = "https://youtu.be/bw0NKTt1dw4"
 
 A certificate is a way for a server to verify that the client making the request is legitimate.
 
-Here we will be using a `.pfx` certificate exported with its private key.
-Place your test certificate next to the Dockerfile as `dummycert.pfx`.
+Here we will be using a `.pfx` certificate generated through Azure Key Vault
 
 ## The Code
 
@@ -57,19 +56,19 @@ SHELL ["pwsh", "-command"]
 WORKDIR C:\\certs
 
 # Copy cert to container
-COPY dummycert.pfx .
+COPY certsonnanoserverkv-dummycert-20220730.pfx .
 
 # Copy cert installation script to container
 COPY NanoserverInstallCert.ps1 .
 
 # Run cert installation script in container
-RUN .\NanoserverInstallCert.ps1 -PfxFile .\\dummycert.pfx -StoreName """LocalMachine""" -StoreLoc """My"""
+RUN .\NanoserverInstallCert.ps1 -PfxFile .\\certsonnanoserverkv-dummycert-20220730.pfx -StoreName """LocalMachine""" -StoreLoc """My"""
 
 # Verify that the cert was installed on the container
 RUN Get-Childitem Cert:\LocalMachine\My
 
 # Remove copy of cert from container
-RUN Remove-Item dummycert.pfx
+RUN Remove-Item certsonnanoserverkv-dummycert-20220730.pfx
 ```
 
 ## Running the code

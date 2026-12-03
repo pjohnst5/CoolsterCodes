@@ -47,10 +47,16 @@ So here's the deal, you could make raw API request to Spotify if you wanted to u
 ![](./raw_vs_spotipy.jpg)
 *Raw `curl` requests to Spotify's API vs Spotipy*
 
-The playlist logic reads the target playlist ID from an environment variable,
-creates a Spotipy client, and fetches the 20 most recently liked songs. It then
-replaces the target playlist with those tracks and prints their names so I can
-see which songs were transferred.
+Here's a walkthrough of the code:
+
+- `Lines 1-6` are importing our functions and dependencies that we need.
+- `Line 8` is creating a new Azure Function App instance.
+- `Line 10` is the way you trigger a run of your function app using cron job notation. Notice the `0 7 * * *` means that on the `7th` hour of every day I want this to run, which happens to be midnight my local time.
+- `Lines 12-14`, I don't really know what they are, to be honest; just some boilerplate code I found from Azure Functions.
+- `Line 16`, though, is the way you want to read your Spotify library.
+- `Line 17` is how I'm getting the ID of the playlist I want to alter as an environment variable. I've just saved it in my Azure function as an environment variable.
+- `Line 18` is making a new Spotipy instance.
+- `Line 21` is getting the most recently liked songs. By default it gets the last `20` songs, so I don't have to pass in any number there; it just does `20` by default. I then pull out the names and the ID of each one so that on line `25` I can just replace the playlist I want with those `20` tracks. I then just for loop through each one to print them off so I know which ones actually got transferred over.
 
 ![](./PlaylistID.png)
 *The easiest way to get your playlist ID is to look at it through a web browser. It is this portion underlined in red*
@@ -64,14 +70,23 @@ First you have to get a client-id by registering an app with Spotify. I think yo
 
 ## Deployment
 
-To refresh the playlists automatically, run the playlist logic once a day using
-a scheduler of your choice. For example, the five-field cron expression
-`0 7 * * *` runs at 07:00 in the scheduler's configured timezone.
+This code runs once a day, on an [Azure Function](https://azure.microsoft.com/en-us/products/functions) in cron-job type fashion
+
+![](./function_App.png)
+*The Azure Function App running my python code every day*
 
 ## Monitoring
 
-Capture the script's standard output and errors in your scheduler's logs so you
-can confirm which tracks were transferred and investigate failed runs.
+This Azure Function App prints its logs to an Azure Application Insights
+
+![](./Logs.png)
+*Example run of this app*
+
+## Cost breakdown
+
+This only cost **$0.05** per MONTH! 😱
+
+![](./cost.png)
 
 [1] Now Spotify makes you have a "Premium" account to do this, but before it used to be possible with a free account
 
