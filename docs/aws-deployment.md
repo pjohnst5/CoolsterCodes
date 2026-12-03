@@ -350,6 +350,12 @@ and unrelated subdomain records. Do not change the domain's nameservers.
 
 Verify authoritative and public DNS, then check HTTPS on the apex and www,
 query-preserving redirects, real 404s, search, images, PDFs and video ranges.
+An empty DNS answer can be negatively cached during record changes; its lifetime
+comes from the zone's SOA and can exceed the five-minute ALIAS TTL. If authoritative
+answers are correct, wait or use the public resolver's cache-refresh tool rather
+than repeatedly changing DNS. A per-command DNS-over-HTTPS resolver can verify
+the public result without flushing a shared machine's DNS cache.
+
 Leave `AWS_MEDIA_BASE_URL` on the generated CloudFront hostname during cutover.
 Only after DNS reaches AWS, set it to `https://coolstercodes.com` and publish a
 fresh production build; changing it earlier can send media requests to Azure.
