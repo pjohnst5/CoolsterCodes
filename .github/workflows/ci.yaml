@@ -1,6 +1,7 @@
 name: CoolsterCodes CI/CD
 
 on:
+  workflow_dispatch:
   pull_request:
     branches:
       - main
@@ -11,6 +12,160 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: coolstercodes-ci-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  checks:
-    uses: ./.github/workflows/checks.yaml
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          check-latest: true
+          go-version-file: "go.mod"
+
+      - name: Debug
+        run: |
+          echo "github.ref=${{ github.ref }}"
+          echo "go env GOPATH=$(go env GOPATH)"
+          echo "pwd=$(pwd)"
+          echo "GITHUB_WORKSPACE=${GITHUB_WORKSPACE}"
+          echo "HOME=${HOME}"
+
+      - name: Clean
+        run: make clean
+
+      - name: Go Install
+        run: make install
+
+      - name: Go Test
+        run: make test
+
+      - name: Go Vet
+        run: make vet
+
+  css:
+    runs-on: macos-latest
+    env:
+      TAILWIND_VERSION: v3.4.15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Tailwind
+        run: |
+          curl -sLO https://github.com/tailwindlabs/tailwindcss/releases/download/${{ env.TAILWIND_VERSION }}/tailwindcss-macos-arm64
+          mv tailwindcss-macos-arm64 tailwindcss
+          chmod +x tailwindcss
+
+      - name: Generate Tailwind
+        run: |
+          ./tailwindcss -i ./web/stylesheets/tailwind_base.css -o ./web/stylesheets/tailwind.css
+          ./tailwindcss -i ./web/stylesheets/tailwind_base.css -o ./web/stylesheets/tailwind.min.css --minify
+
+      - name: Check Git diff
+        run: |
+          echo "Please make sure that all Tailwind changes are checked in!"
+          git diff --exit-code .
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          check-latest: true
+          go-version-file: "go.mod"
+
+      - name: "Check: golangci-lint"
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.0.0
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ImageMagick
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y imagemagick
+
+      - name: Optimize Images
+        run: make images
+
+  aws:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check AWS scripts and routes
+        run: make check-aws
+      - name: Install template validator
+        run: python3 -m pip install -r infra/aws/requirements-dev.txt
+      - name: Validate CloudFormation
+        run: |
+          python3 scripts/aws-infra.py render > "$RUNNER_TEMP/site.yaml"
+          cfn-lint "$RUNNER_TEMP/site.yaml" infra/aws/budget.yaml
+
+  publish:
+    needs: [test, css, lint, images, aws]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      SITE_BUCKET: ${{ vars.AWS_SITE_BUCKET }}
+      DISTRIBUTION_ID: ${{ vars.AWS_DISTRIBUTION_ID }}
+      MEDIA_BASE_URL: ${{ vars.AWS_MEDIA_BASE_URL }}
+      ABSOLUTE_URL: https://coolstercodes.com
+      CC_ENV: prod
+      TARGET_DIR: ./public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Require AWS configuration
+        env:
+          DEPLOY_ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          : "${SITE_BUCKET:?Configure AWS_SITE_BUCKET}"
+          : "${DISTRIBUTION_ID:?Configure AWS_DISTRIBUTION_ID}"
+          : "${MEDIA_BASE_URL:?Configure AWS_MEDIA_BASE_URL}"
+          : "${DEPLOY_ROLE:?Configure AWS_DEPLOY_ROLE_ARN}"
+      - name: Build a clean production artifact
+        run: |
+          make clean install build
+          python3 scripts/validate-site.py --target "$TARGET_DIR" --media-base "$MEDIA_BASE_URL"
+      - name: Archive release before publishing
+        run: tar -czhf "$RUNNER_TEMP/site.tar.gz" -C "$TARGET_DIR" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aws-site-${{ github.sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/site.tar.gz
+          retention-days: 30
+      - name: Authenticate with short-lived AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Publish site without modifying media
+        run: make deploy-aws

@@ -213,10 +213,9 @@ Set these GitHub Actions **variables**, not access key secrets, using the output
 | `AWS_MEDIA_BASE_URL` | `SiteURL` |
 | `AWS_DEPLOY_ROLE_ARN` | `DeploymentRoleArn` |
 
-`ci.yaml` runs the reusable Go/CSS/lint/image/AWS checks for every PR targeting
-`main`. PRs cannot publish to AWS or obtain its publishing credentials.
-
-`deploy-aws.yaml` runs those checks and automatically publishes on every push to
+`ci.yaml` contains all Go/CSS/lint/image/AWS checks and deployment logic. It runs
+the checks for every PR targeting `main`; PRs cannot publish to AWS or obtain its
+publishing credentials. The same workflow automatically publishes on every push to
 `main`, including merged PRs. Publishing requires every check to pass. Manual
 dispatch from `main` remains available for republishing; other branches cannot
 publish. The workflow saves a dereferenced `site.tar.gz` artifact before obtaining
