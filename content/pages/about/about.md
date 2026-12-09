@@ -6,14 +6,14 @@ hidden = false
 
 ![](./Johnston_Paul.jpg)
 
-I'm Paul, a [Senior Software Engineer](https://www.linkedin.com/in/paul-alonso-johnston/) at Microsoft who likes to make [YouTube videos](https://youtube.com/@coolstercodes) by night.
+Hi! 👋🏼 Welcome to Coolster Codes 🙂 I'm Paul, a [Senior Software Engineer](https://www.linkedin.com/in/paul-alonso-johnston/) at Microsoft who likes to make [YouTube videos](https://youtube.com/@coolstercodes) by night.
 
 Hobbies include:
 
-- Coding (on occasion)
-- Running
-- Spending time with family
-- Reading (will put up more book reviews here soon)
+- Coding
+- Exercising
+- Reading
+- This blog!
 
 This blog is [opened-sourced](https://github.com/pjohnst5/CoolsterCodes) and uses Amazon S3 and CloudFront for hosting, and GitHub Actions for deployment.
 
