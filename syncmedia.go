@@ -30,8 +30,8 @@ import (
 // Uploads all media (images, PDFs, videos, docs, etc.) under
 // content/{articles,pages,images} to the configured S3 media bucket,
 // mirroring the repo layout in object keys. Images are optimized (max 1200x1200,
-// JPEG quality 85) before upload using the same rules as the old local build
-// step. Objects are never removed from the bucket; delete them manually if
+// JPEG quality 85) in place before upload using the same rules as the old local
+// build step. Objects are never removed from the bucket; delete them manually if
 // you need to reclaim space.
 //
 //////////////////////////////////////////////////////////////////////////////
@@ -95,7 +95,7 @@ func newSyncMediaCommand() *cobra.Command {
 		Use:   "sync-media",
 		Short: "Sync local media (images, PDFs, videos, docs) to S3",
 		Long: strings.TrimSpace(`
-Walks content/{articles,pages,images}, optimizes images, and uploads every
+Walks content/{articles,pages,images}, optimizes source images in place, and uploads every
 media file to the configured S3 bucket, mirroring the repo layout.
 Objects are never deleted. Uses the AWS default credential chain
 (AWS_PROFILE, browser login/SSO, or a GitHub Actions role).
@@ -113,7 +113,7 @@ whenever a media file is added or changed under the media roots.
 	cmd.Flags().StringVar(&f.bucket, "bucket", f.bucket, "S3 media bucket (or MEDIA_BUCKET)")
 	cmd.Flags().StringVar(&f.region, "region", f.region, "AWS region (or AWS_REGION/profile region)")
 	cmd.Flags().StringVar(&f.profile, "profile", "", "AWS shared configuration profile (or AWS_PROFILE)")
-	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "Log actions without uploading")
+	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "Log actions without uploading or modifying source files")
 	cmd.Flags().IntVar(&f.concurrency, "concurrency", f.concurrency, "Number of parallel upload workers")
 	cmd.Flags().BoolVar(&f.watch, "watch", false, "Keep running and re-sync on filesystem changes")
 	cmd.Flags().IntVar(&f.debounceMs, "debounce-ms", f.debounceMs, "Debounce window for coalescing filesystem events (ms)")
@@ -418,7 +418,7 @@ func uploadOne(
 	f *syncMediaFlags,
 ) (bool, error) {
 	// Prepare content (optimize images; read raw for everything else).
-	if err := prepareContent(log, m); err != nil {
+	if err := prepareContent(log, m, f.dryRun); err != nil {
 		return false, err
 	}
 
@@ -451,8 +451,9 @@ func uploadOne(
 
 // prepareContent reads the source file and, for JPEG/PNG images that exceed
 // MaxImageWidth/MaxImageHeight, resizes them using the same rules as the old
-// local mphoto step. The optimized bytes are stored on the localMediaFile.
-func prepareContent(log *logrus.Logger, m *localMediaFile) error {
+// local mphoto step. The optimized bytes replace the source unless dryRun is set,
+// and are stored on the localMediaFile.
+func prepareContent(log *logrus.Logger, m *localMediaFile, dryRun bool) error {
 	raw, err := os.ReadFile(m.SourcePath)
 	if err != nil {
 		return xerrors.Errorf("reading %s: %w", m.SourcePath, err)
@@ -466,6 +467,11 @@ func prepareContent(log *logrus.Logger, m *localMediaFile) error {
 		return err
 	}
 	if ok {
+		if !dryRun {
+			if err := saveOptimizedImage(m.SourcePath, optimized); err != nil {
+				return err
+			}
+		}
 		m.Content = optimized
 	} else {
 		m.Content = raw
@@ -473,6 +479,34 @@ func prepareContent(log *logrus.Logger, m *localMediaFile) error {
 
 	sum := sha256.Sum256(m.Content)
 	m.SHA256 = hex.EncodeToString(sum[:])
+	return nil
+}
+
+func saveOptimizedImage(path string, content []byte) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return xerrors.Errorf("checking source image %s: %w", path, err)
+	}
+	// Replace atomically so a failed write cannot truncate the source image.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".optimized-image-*")
+	if err != nil {
+		return xerrors.Errorf("creating temporary image for %s: %w", path, err)
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+
+	if _, err := tmp.Write(content); err != nil {
+		return xerrors.Errorf("writing optimized image %s: %w", path, err)
+	}
+	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
+		return xerrors.Errorf("preserving image permissions for %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return xerrors.Errorf("closing optimized image %s: %w", path, err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return xerrors.Errorf("replacing source image %s: %w", path, err)
+	}
 	return nil
 }
 
