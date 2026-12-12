@@ -1,7 +1,7 @@
 +++
 title = "How I got a Job at Nvidia!!"
 hook = "How I got a job at Nvidia, the software-engineering interview process in 2026, and everything in between."
-image = "Nvidia.png"
+image = "Nvidia2.png"
 published_at = 2026-12-12T10:05:00-07:00
 tags = ["Nvidia", "Career"]
 youtube = ""
