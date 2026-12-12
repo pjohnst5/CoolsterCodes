@@ -1,7 +1,7 @@
 +++
 title = "How I got a job at Microsoft!"
 hook = "My Software Engineering journey!"
-image = "./Thumbnail1.jpg"
+image = "MSFT.svg.png"
 published_at = 2024-07-18T19:20:09-06:00
 tags = ["Microsoft", "Career"]
 youtube = "https://youtu.be/Qtf2msivEW4"
