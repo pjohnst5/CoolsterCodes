@@ -5,7 +5,10 @@ export MEDIA_BASE_URL ?= https://coolstercodes.com
 export AWS_REGION ?= us-east-2
 
 .PHONY: dev
-dev: clean install
+dev: export AWS_PROFILE ?= coolstercodes
+dev:
+	bash scripts/aws-login.sh
+	$(MAKE) clean install
 	scripts/dev.sh
 
 .PHONY: check
@@ -67,8 +70,8 @@ watch-media:
 check-aws:
 	node --test infra/aws/rewrite.test.cjs
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_aws.py'
-	bash -n scripts/deploy-aws.sh scripts/dev.sh
-	shellcheck scripts/deploy-aws.sh scripts/dev.sh
+	bash -n scripts/deploy-aws.sh scripts/dev.sh scripts/aws-login.sh
+	shellcheck scripts/deploy-aws.sh scripts/dev.sh scripts/aws-login.sh
 
 .PHONY: deploy-aws
 deploy-aws:

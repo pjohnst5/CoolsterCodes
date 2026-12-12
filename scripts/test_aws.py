@@ -172,6 +172,86 @@ class InfrastructureTest(unittest.TestCase):
                     kind="site", domain=domain, certificate_arn=certificate,
                 ))
 
+class DevelopmentLoginTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="coolstercodes-login-")
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        (self.root / "scripts").mkdir()
+        (self.root / "scripts/aws-login.sh").write_text((SCRIPTS / "aws-login.sh").read_text())
+        (self.root / "scripts/dev.sh").write_text("#!/bin/sh\necho dev >> \"$AWS_TEST_LOG\"\n")
+        (self.root / "scripts/dev.sh").chmod(0o700)
+        (self.root / "Makefile").write_text(
+            f"include {SCRIPTS.parent / 'Makefile'}\n"
+            "clean:\n\t@echo clean >> \"$$AWS_TEST_LOG\"\n"
+            "install:\n\t@echo install >> \"$$AWS_TEST_LOG\"\n"
+        )
+        binary = self.root / "aws"
+        binary.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "with open(os.environ['AWS_TEST_LOG'], 'a') as log:\n"
+            "    log.write(json.dumps([os.environ['AWS_PROFILE'], os.environ['AWS_REGION'], *sys.argv[1:]]) + '\\n')\n"
+            "state = Path(os.environ['AWS_TEST_STATE'])\n"
+            "if sys.argv[1] == 'login':\n"
+            "    if os.environ.get('AWS_TEST_LOGIN_FAIL'):\n"
+            "        sys.exit(17)\n"
+            "    if not os.environ.get('AWS_TEST_STILL_INVALID'):\n"
+            "        state.touch()\n"
+            "sys.exit(0 if state.exists() or sys.argv[1] == 'login' else 1)\n"
+        )
+        binary.chmod(0o700)
+        self.env = {
+            key: value for key, value in os.environ.items()
+            if key not in ("AWS_PROFILE", "AWS_REGION", "MAKEFLAGS", "MFLAGS", "MAKELEVEL")
+        }
+        self.env.update({
+            "PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}",
+            "AWS_TEST_LOG": str(self.root / "log"),
+            "AWS_TEST_STATE": str(self.root / "state"),
+        })
+
+    def run_make(self, *args):
+        result = subprocess.run(
+            ["make", *args], cwd=self.root, env=self.env,
+            check=False, capture_output=True, text=True,
+        )
+        calls = (self.root / "log").read_text().splitlines()
+        return result, calls
+
+    def test_valid_login_skips_browser_login(self):
+        (self.root / "state").touch()
+        result, calls = self.run_make()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(calls[0]), [
+            "coolstercodes", "us-east-2", "sts", "get-caller-identity",
+        ])
+        self.assertEqual(calls[1:], ["clean", "install", "dev"])
+
+    def test_missing_login_runs_before_parallel_startup_and_honors_overrides(self):
+        result, calls = self.run_make("-j4", "AWS_PROFILE=custom", "AWS_REGION=us-west-2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([json.loads(call) for call in calls[:3]], [
+            ["custom", "us-west-2", "sts", "get-caller-identity"],
+            ["custom", "us-west-2", "login", "--profile", "custom", "--region", "us-west-2"],
+            ["custom", "us-west-2", "sts", "get-caller-identity"],
+        ])
+        self.assertCountEqual(calls[3:5], ["clean", "install"])
+        self.assertEqual(calls[5:], ["dev"])
+
+    def test_failed_or_ineffective_login_prevents_startup(self):
+        for failure in ("AWS_TEST_LOGIN_FAIL", "AWS_TEST_STILL_INVALID"):
+            with self.subTest(failure=failure):
+                (self.root / "log").unlink(missing_ok=True)
+                self.env.pop("AWS_TEST_LOGIN_FAIL", None)
+                self.env[failure] = "1"
+                result, calls = self.run_make()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(all(call.startswith("[") for call in calls))
+                self.assertEqual(json.loads(calls[1])[2], "login")
+
+
 class DeploymentTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="coolstercodes-deploy-")
