@@ -96,7 +96,10 @@ If the source PDF is recovered, upload it at that key in the media bucket.
 
 `make` (or `make dev`) defaults to media bucket
 `coolstercodes-mediabucket-0xvhmujrya9n`, media URL `https://coolstercodes.com`,
-and AWS region `us-east-2`. Log in to AWS before starting it. Environment
+and AWS region `us-east-2`. Before cleaning or installing, it checks credentials
+using the `coolstercodes` AWS profile and runs `aws login` if needed. Select your
+Coolster Codes account in the login flow; startup stops if login fails or the
+credentials are still invalid. Set `AWS_PROFILE` to use another profile. Environment
 variables or command-line assignments such as `make MEDIA_BUCKET=another-bucket`
 override these defaults. Media belongs in `MediaBucket`, not `SiteBucket`.
 
