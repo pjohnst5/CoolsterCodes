@@ -20,11 +20,6 @@ Some of you might be wondering (as I was myself) what interviewing would be like
 
 Surprisingly, a lot of the interview questions are still LeetCode! Let's go through some of them together.
 
-Previously, I'd made a list of all the people I would contact in the case that I ever got laid off, so I just started going down the list. 
-
-![](./list.png)
-*The importance of networking! Always have a handy reference of who you can ask for help in a time of need.*
-
 ![](./my-job-search.png)
 *My [job search](https://sankeymatic.com/build/?i=MIewtgDghgdglgUwM4AIoQgG0QExQFxBQG0BWABgF0VRMcBadLXAKFElkVSewT0JIAmAOzUASggBmCAE4y%2BLNiDqMMvPGSooJAKwQBjfApYTpcviQCMl8Qj2GFp2fI0AWagHU4%2BABY55AO4okjLgKBCh%2BshIJlLOFsSWgtQAkjBGMgBuiAHGaRnZCLlu1ADykmYx%2BbKFxSQAHLb2RjiKAFzs0PDIaGq4BEQAxABsrsKu9QBGLB3KDDz9g5KkAJwI5NNtTuZ4gwDMk%2DWCksMz1Vk5FoNTpPonM7oGLSiDUq7vrjNevv5FwaFgcKRaIvFauKAHeozcqVF6CQT6UikBAsJBwABeCBQQWG5HILBQKB8KFx%2BLAUBkAHM4DAUJgUEkCSgZAzBEz8AyoYTJihBPjJpSUPplCAWUsKhL2TJYEhoPJ0igAHIsGAgHBYoKMwnEihM2VQfQ0wXCUhMyai9Us%2DGE3wIMBYqBM4WYUUveruj1MkDQQ34ACeDJYkhdQX0AFcslB8BGseQAHSmwk0nyybwhMIgMP4NHq%2Bg0p0isUrYslr0%2B7wB%2BOuU2YKB%2BzMci2yNBZ8BRuD6Jk6MNIfBwST1mRwakwVDKwnd3v9v0IGA4MdM%2BSZWRIBCU6UQYnjtD4fAGnw04WQTAIIy9ogwBAU5D4Fi1yYITCoZ2uwZ49%2DWolwdVKpkHyk%2BNgAEcvGJpMpIIDpJIBpYkgMr0KuQ6SEy2CXvqhowIK8ZsoS8i1n2y5opiDKWJ%2B5KUvAA4Mnid5QA%2BmAwFA9q9BAV4yKgACaeoYlilinISuTDj4HKuDR96PpkUCYGGDoYGxnHgWGmCYBEBhwGikEoFxhIQCAaJ9pp9EgAETKCcBKCifi4kqXp3hwJpUCtlJw60p%2BSD6CmzGOYQ4FwOxHIPhB8hmvIUAANa6TSHKmpJ0lYkF5IcgA5AANHGSVMqpkhwAAHigSUZYSSBhhUuX5Rltr2iAFSrhyUAkmaKCfvoTVMngZKnvV9rpPZo6wGFCB%2BolHZaSh6l9mAkxSbAUScUAA) statistics broken down!*
 
