@@ -4,7 +4,7 @@ hook = "How I got a job at Nvidia, the software-engineering interview process in
 image = "Nvidia2.png"
 published_at = 2026-12-12T10:05:00-07:00
 tags = ["Nvidia", "Career"]
-youtube = ""
+youtube = "https://youtu.be/-yaLhb7J5bc"
 hidden = false
 +++
 
