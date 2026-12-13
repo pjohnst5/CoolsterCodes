@@ -116,7 +116,7 @@ I sucked at this one, so I unfortunately do not have a good answer for you. The 
 
 - [Hello Interview](https://www.youtube.com/@hello_interview) was key for systme design. I found it the most clear, straightforward way to study for system design interviews! (Even though I am still not that good at them haha)
 - [Neetcode.io!](https://neetcode.io/practice/practice/neetcode150) This was key to get my leetcode back up to speed. It had been nearly 7 years since I last interviewed and I was definitely rusty
-- [My resume!](./Coolster_Codes_resume.pdf) This was the exact resume I used to apply to all these jobs
+- [My resume!](./Coolster_Codes_resume.pdf) (See below)
 
 ![](./Neetcode.png)
 *The Neetcode problems I practed from the [Neetcode 150®](https://neetcode.io/practice/practice/neetcode150)*
