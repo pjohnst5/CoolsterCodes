@@ -121,5 +121,8 @@ I sucked at this one, so I unfortunately do not have a good answer for you. The 
 ![](./Neetcode.png)
 *The Neetcode problems I practed from the [Neetcode 150®](https://neetcode.io/practice/practice/neetcode150)*
 
+![](./Coolster_Codes_resume.pdf)
+*My exact resume used to apply to these jobs*
+
 [![](./Topmate.png)](https://topmate.io/pauldoesitall)
 *Possible mentoring, check me out at [topmate.io!](https://topmate.io/pauldoesitall)*
