@@ -1,0 +1,56 @@
+name: AWS PR preview cleanup
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: aws-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+
+jobs:
+  cleanup:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.AWS_PREVIEW_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: aws-preview
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Check that the PR is still closed
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/preview-aws.py current --pr "$PR_NUMBER" --state CLOSED
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: steps.current.outputs.current == 'true'
+        with:
+          role-to-assume: ${{ vars.AWS_PREVIEW_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 3600
+      - name: Remove preview bucket and distribution
+        if: steps.current.outputs.current == 'true'
+        run: python3 scripts/preview-aws.py cleanup --pr "$PR_NUMBER"
+      - name: Mark preview as removed
+        if: steps.current.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr comment "$PR_NUMBER" --body '### AWS preview
+
+          Preview removed because this PR is closed.' --edit-last --create-if-none
