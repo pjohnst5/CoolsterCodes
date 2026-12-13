@@ -62,6 +62,22 @@ def preview_outputs(details, bucket):
     return outputs
 
 
+def wait_for_creation(stack):
+    try:
+        aws("cloudformation", "wait", "stack-create-complete", "--stack-name", stack)
+    except subprocess.CalledProcessError as error:
+        events = aws("cloudformation", "describe-stack-events", "--stack-name", stack,
+                     "--max-items", "20")["StackEvents"]
+        failures = [
+            f"{event['LogicalResourceId']}: {event['ResourceStatusReason']}"
+            for event in events
+            if event["ResourceStatus"] == "CREATE_FAILED" and event.get("ResourceStatusReason")
+        ]
+        reason = "\n".join(failures) or error.stderr or str(error)
+        raise RuntimeError(f"Preview stack {stack} failed to create:\n{reason}\n"
+                           "Run cleanup before retrying the corrected deployment.") from error
+
+
 def provision(number):
     stack, bucket = preview_identity(number)
     details = stack_details(stack)
@@ -76,10 +92,10 @@ def provision(number):
             ]),
             "--tags", "Key=Project,Value=CoolsterCodesPreview",
         )
-        aws("cloudformation", "wait", "stack-create-complete", "--stack-name", stack)
+        wait_for_creation(stack)
         details = stack_details(stack)
     elif details["StackStatus"] == "CREATE_IN_PROGRESS":
-        aws("cloudformation", "wait", "stack-create-complete", "--stack-name", stack)
+        wait_for_creation(stack)
         details = stack_details(stack)
     if details is None or details["StackStatus"] != "CREATE_COMPLETE":
         raise ValueError(f"Preview stack {stack} is not ready; inspect its events and run cleanup before retrying")
@@ -166,6 +182,6 @@ if __name__ == "__main__":
     except subprocess.CalledProcessError as error:
         print(error.stderr or str(error), file=sys.stderr)
         sys.exit(error.returncode)
-    except (ValueError, KeyError, OSError) as error:
+    except (ValueError, RuntimeError, KeyError, OSError) as error:
         print(f"Preview failed: {error}", file=sys.stderr)
         sys.exit(1)

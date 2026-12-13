@@ -246,6 +246,25 @@ class PreviewTest(unittest.TestCase):
                     preview.publish("42", target)
                 aws.assert_not_called()
 
+    def test_creation_failure_reports_resource_error_instead_of_only_waiter_status(self):
+        error = subprocess.CalledProcessError(255, ["aws"], stderr="Waiter failed: ROLLBACK_COMPLETE")
+        with patch.object(preview, "aws", side_effect=[
+            error,
+            {"StackEvents": [
+                {"LogicalResourceId": "stack", "ResourceStatus": "ROLLBACK_COMPLETE"},
+                {"LogicalResourceId": "Distribution", "ResourceStatus": "CREATE_FAILED",
+                 "ResourceStatusReason": "The specified cache policy does not exist"},
+            ]},
+        ]):
+            with self.assertRaisesRegex(RuntimeError, "Distribution: The specified cache policy does not exist"):
+                preview.wait_for_creation("coolstercodes-pr-42")
+
+    def test_creation_failure_preserves_waiter_error_when_no_resource_reason_is_available(self):
+        error = subprocess.CalledProcessError(255, ["aws"], stderr="Waiter timed out")
+        with patch.object(preview, "aws", side_effect=[error, {"StackEvents": []}]):
+            with self.assertRaisesRegex(RuntimeError, "Waiter timed out"):
+                preview.wait_for_creation("coolstercodes-pr-42")
+
     def test_adds_noindex_and_rejects_symlinks(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
