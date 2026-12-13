@@ -3,7 +3,7 @@
 <html lang="en">
 
 <head>
-    {{if ne .CCEnv "development" -}}
+    {{if and (ne .CCEnv "development") (ne .CCEnv "preview") -}}
     <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-NX7VL0ZZMV"></script>
     <script>

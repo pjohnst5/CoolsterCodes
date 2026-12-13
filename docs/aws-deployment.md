@@ -225,9 +225,9 @@ Set these GitHub Actions **variables**, not access key secrets, using the output
 | `AWS_MEDIA_BASE_URL` | `SiteURL` |
 | `AWS_DEPLOY_ROLE_ARN` | `DeploymentRoleArn` |
 
-`ci.yaml` contains all Go/CSS/lint/image/AWS checks and deployment logic. It runs
-the checks for every PR targeting `main`; PRs cannot publish to AWS or obtain its
-publishing credentials. The same workflow automatically publishes on every push to
+`ci.yaml` contains all Go/CSS/lint/image/AWS checks and production deployment logic. It runs
+the checks for every PR targeting `main`; PR code cannot obtain AWS credentials.
+The same workflow automatically publishes on every push to
 `main`, including merged PRs. Publishing requires every check to pass. Manual
 dispatch from `main` remains available for republishing; other branches cannot
 publish. The workflow saves a dereferenced `site.tar.gz` artifact before obtaining
@@ -237,13 +237,85 @@ Before enabling automatic publication, configure the exact main-only OIDC
 subject above and remove any temporary non-production branch trust. GitHub requires
 the workflow on the default branch before manual dispatch is available.
 
+## Pull request previews
+
+`preview.yaml` gives each same-repository PR targeting `main` its own public HTTPS
+CloudFront hostname and private, unversioned S3 bucket. It updates on new commits
+and removes the bucket contents, bucket, and distribution on close (including
+merge). Reopening creates a new hostname. Fork PRs do not deploy previews.
+Production buckets and media are never written by the preview role.
+
+**One-time setup:** merge the preview infrastructure/workflow changes to `main`
+first. Update the production stack through the reviewed `plan`/`apply` process
+above to expose the existing `OriginAccessId` and `RouteFunctionArn` outputs.
+Then create a separate preview-access stack:
+
+```sh
+python3 scripts/aws-infra.py --stack coolstercodes-preview-access plan \
+  --kind preview-access --site-stack coolstercodes \
+  --subject '<verified-exact-main-branch-subject>'
+python3 scripts/aws-infra.py --stack coolstercodes-preview-access apply \
+  --change-set '<reviewed-preview-access-change-set-ARN>'
+python3 scripts/aws-infra.py --stack coolstercodes-preview-access outputs
+```
+
+`pull_request_target` uses the **base branch's** OIDC subject, not the
+`pull_request` subject. Verify the actual repository subject configuration;
+the legacy main-branch example above applies only to repositories using that
+format. The preview role can manage only `coolstercodes-pr-*` stacks and this
+account/region's preview bucket prefix. Distribution writes are restricted by
+the `CoolsterCodesPreview` project tag; it cannot retag production distributions.
+It reuses the production OAC and route function read-only.
+
+Set these additional repository Actions variables from the preview-access outputs:
+
+```sh
+gh variable set AWS_PREVIEW_ORIGIN_ACCESS_ID --body '<OriginAccessId>'
+gh variable set AWS_PREVIEW_ROUTE_FUNCTION_ARN --body '<RouteFunctionArn>'
+# Set the role last: its presence enables preview provisioning and cleanup.
+gh variable set AWS_PREVIEW_ROLE_ARN --body '<PreviewRoleArn>'
+```
+
+No preview resources are provisioned until the role variable is configured.
+Open a same-repository PR or push a new commit to trigger the workflow. The first
+deployment can take several minutes while CloudFront provisions. The workflow
+posts/updates a preview comment after uploading and checking the homepage.
+It builds the PR head with `CC_ENV=preview` and the preview's absolute URL,
+disables production analytics, and shares published media via `AWS_MEDIA_BASE_URL`.
+New media must be uploaded separately; previews do not publish local media.
+HTML has `noindex, nofollow`, and `robots.txt` disallows crawling. These are
+indexing hints, **not authentication**: do not put confidential content in previews.
+
+Only trusted base-commit scripts run in credentialed jobs. PR code builds in a
+separate job without AWS credentials, persisted checkout credentials, write
+permissions, or shared Go cache. Static artifacts are validated again by trusted
+code before publishing; they are never executed in the publishing job.
+Preview uploads replace/remove stale files only in their isolated bucket and
+disable caching so subsequent commits do not require invalidations. Preview
+build failures leave the last published preview unchanged.
+
+S3 storage/requests and CloudFront traffic still incur costs. There is no
+additional DNS or certificate setup. Cleanup is asynchronous and can take
+several minutes; monitor failed cleanup runs and rerun them. Do not remove the
+role variable or delete the preview-access stack while previews remain.
+For manual cleanup using an authorized local AWS identity:
+
+```sh
+AWS_REGION=us-east-2 python3 scripts/preview-aws.py cleanup --pr 123
+```
+
+This intentionally deletes only that PR's disposable objects and stack, including
+failed creation stacks. It never deletes a production stack or media bucket.
+If creation fails, inspect CloudFormation stack events, clean up the failed
+preview, and rerun the preview workflow.
+
 ## Verification and rollback
 
 Run `make test vet lint check-aws`, `actionlint`, and:
 
 ```sh
 python3 scripts/aws-infra.py render > /tmp/coolstercodes-site.yaml
-cfn-lint /tmp/coolstercodes-site.yaml infra/aws/budget.yaml
+cfn-lint /tmp/coolstercodes-site.yaml infra/aws/budget.yaml infra/aws/preview.yaml infra/aws/preview-access.yaml
 ```
 
 For CI, the template validator is pinned in `infra/aws/requirements-dev.txt`.

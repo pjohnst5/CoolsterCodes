@@ -50,6 +50,26 @@ def create_change_set(args):
             {"ParameterKey": "CustomDomainName", "ParameterValue": args.domain or ""},
             {"ParameterKey": "DomainCertificateArn", "ParameterValue": args.certificate_arn or ""},
         ]
+    elif args.kind == "preview-access":
+        if not args.subject or "*" in args.subject or "?" in args.subject:
+            raise ValueError("--subject must be the exact verified base-branch OIDC subject")
+        providers = aws("iam", "list-open-id-connect-providers")["OpenIDConnectProviderList"]
+        provider = next(
+            (p["Arn"] for p in providers if p["Arn"].endswith("/token.actions.githubusercontent.com")), ""
+        )
+        if not provider:
+            raise ValueError("Configure production's GitHub OIDC provider first")
+        site = aws("cloudformation", "describe-stacks", "--stack-name", args.site_stack)["Stacks"][0]
+        outputs = {item["OutputKey"]: item["OutputValue"] for item in site.get("Outputs", [])}
+        if not outputs.get("OriginAccessId") or not outputs.get("RouteFunctionArn"):
+            raise ValueError("Update the production stack to expose OriginAccessId and RouteFunctionArn first")
+        template = (ROOT / "infra/aws/preview-access.yaml").read_text()
+        parameters = [
+            {"ParameterKey": "GitHubSubject", "ParameterValue": args.subject},
+            {"ParameterKey": "ExistingOIDCProviderArn", "ParameterValue": provider},
+            *[{"ParameterKey": key, "ParameterValue": outputs[key]}
+              for key in ("OriginAccessId", "RouteFunctionArn")],
+        ]
     else:
         import getpass
 
@@ -125,7 +145,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("render")
     plan = commands.add_parser("plan")
-    plan.add_argument("--kind", choices=("site", "budget"), default="site")
+    plan.add_argument("--kind", choices=("site", "budget", "preview-access"), default="site")
+    plan.add_argument("--site-stack", default="coolstercodes")
     plan.add_argument("--subject")
     plan.add_argument("--domain")
     plan.add_argument("--certificate-arn")

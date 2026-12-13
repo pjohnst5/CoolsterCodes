@@ -121,7 +121,7 @@ jobs:
       - name: Validate CloudFormation
         run: |
           python3 scripts/aws-infra.py render > "$RUNNER_TEMP/site.yaml"
-          cfn-lint "$RUNNER_TEMP/site.yaml" infra/aws/budget.yaml
+          cfn-lint "$RUNNER_TEMP/site.yaml" infra/aws/budget.yaml infra/aws/preview.yaml infra/aws/preview-access.yaml
 
   publish:
     needs: [test, css, lint, images, aws]

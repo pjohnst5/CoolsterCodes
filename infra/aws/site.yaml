@@ -340,6 +340,10 @@ Resources:
           Value: CoolsterCodes
 
 Outputs:
+  OriginAccessId:
+    Value: !Ref OriginAccess
+  RouteFunctionArn:
+    Value: !GetAtt RewriteFunction.FunctionARN
   SiteBucket:
     Value: !Ref SiteBucket
   MediaBucket:

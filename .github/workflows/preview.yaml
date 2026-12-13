@@ -1,0 +1,175 @@
+name: AWS PR preview
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, closed]
+
+permissions: {}
+
+concurrency:
+  group: aws-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+
+jobs:
+  provision:
+    if: >-
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.AWS_PREVIEW_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    outputs:
+      url: ${{ steps.preview.outputs.url }}
+    steps:
+      # Credentialed jobs execute only the trusted base commit, never PR code.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Check that this is still the current open PR
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/preview-aws.py current --pr "$PR_NUMBER"
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: steps.current.outputs.current == 'true'
+        with:
+          role-to-assume: ${{ vars.AWS_PREVIEW_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 3600
+      - name: Provision isolated preview
+        id: preview
+        if: steps.current.outputs.current == 'true'
+        env:
+          PREVIEW_ORIGIN_ACCESS_ID: ${{ vars.AWS_PREVIEW_ORIGIN_ACCESS_ID }}
+          PREVIEW_ROUTE_FUNCTION_ARN: ${{ vars.AWS_PREVIEW_ROUTE_FUNCTION_ARN }}
+        run: python3 scripts/preview-aws.py provision --pr "$PR_NUMBER"
+
+  build:
+    needs: provision
+    if: needs.provision.outputs.url != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      ABSOLUTE_URL: ${{ needs.provision.outputs.url }}
+      MEDIA_BASE_URL: ${{ vars.AWS_MEDIA_BASE_URL || 'https://coolstercodes.com' }}
+      CC_ENV: preview
+      TARGET_DIR: ./public
+    steps:
+      # No AWS credentials, write token, environment secrets, or shared cache.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build and check preview
+        run: |
+          make clean install test vet build
+          python3 scripts/validate-site.py --target "$TARGET_DIR" --media-base "$MEDIA_BASE_URL"
+          mkdir "$RUNNER_TEMP/preview"
+          cp -RL "$TARGET_DIR/." "$RUNNER_TEMP/preview/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-${{ github.run_id }}
+          path: ${{ runner.temp }}/preview/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [provision, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Check that this is still the current open PR
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/preview-aws.py current --pr "$PR_NUMBER"
+      - uses: actions/download-artifact@v4
+        if: steps.current.outputs.current == 'true'
+        with:
+          name: preview-${{ github.run_id }}
+          path: ${{ runner.temp }}/preview
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: steps.current.outputs.current == 'true'
+        with:
+          role-to-assume: ${{ vars.AWS_PREVIEW_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Publish and verify preview
+        if: steps.current.outputs.current == 'true'
+        env:
+          MEDIA_BASE_URL: ${{ vars.AWS_MEDIA_BASE_URL || 'https://coolstercodes.com' }}
+        run: python3 scripts/preview-aws.py publish --pr "$PR_NUMBER" --target "$RUNNER_TEMP/preview"
+      - name: Post preview link
+        if: steps.current.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_URL: ${{ needs.provision.outputs.url }}
+          PREVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # shellcheck disable=SC2016
+          printf '### AWS preview\n\n%s\n\nCommit: `%s`. Public preview; published media is shared read-only. Removed when this PR closes.\n' \
+            "$PREVIEW_URL" "$PREVIEW_SHA" > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/comment.md" --edit-last --create-if-none
+          printf 'Preview: %s\n' "$PREVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.AWS_PREVIEW_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Check that the PR is still closed
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/preview-aws.py current --pr "$PR_NUMBER" --state CLOSED
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: steps.current.outputs.current == 'true'
+        with:
+          role-to-assume: ${{ vars.AWS_PREVIEW_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 3600
+      - name: Remove preview bucket and distribution
+        if: steps.current.outputs.current == 'true'
+        run: python3 scripts/preview-aws.py cleanup --pr "$PR_NUMBER"
+      - name: Mark preview as removed
+        if: steps.current.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr comment "$PR_NUMBER" --body '### AWS preview
+
+          Preview removed because this PR is closed.' --edit-last --create-if-none
