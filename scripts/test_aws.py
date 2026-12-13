@@ -21,6 +21,7 @@ def load_script(name):
 
 infrastructure = load_script("aws-infra")
 artifact = load_script("validate-site")
+preview = load_script("preview-aws")
 
 def create_artifact(target):
     (target / "content").mkdir()
@@ -171,6 +172,135 @@ class InfrastructureTest(unittest.TestCase):
                 infrastructure.create_change_set(argparse.Namespace(
                     kind="site", domain=domain, certificate_arn=certificate,
                 ))
+
+class PreviewTest(unittest.TestCase):
+    def test_skips_stale_open_runs_and_cleanup_after_reopening(self):
+        cases = [
+            ("OPEN", "OPEN", "new", False),
+            ("OPEN", "OPEN", "expected", True),
+            ("OPEN", "CLOSED", "expected", False),
+            ("CLOSED", "OPEN", "expected", False),
+            ("CLOSED", "MERGED", "expected", True),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            for desired, actual, sha, expected in cases:
+                with self.subTest(desired=desired, actual=actual, sha=sha), \
+                        patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "EXPECTED_SHA": "expected"}), \
+                        patch.object(preview.subprocess, "run", return_value=subprocess.CompletedProcess(
+                            ["gh"], 0, stdout=json.dumps({"state": actual, "headRefOid": sha}),
+                        )):
+                    output.write_text("")
+                    preview.current_pr("42", desired)
+                    self.assertEqual(output.read_text(), f"current={str(expected).lower()}\n")
+
+    def test_rejects_invalid_pr_before_accessing_aws(self):
+        with patch.object(preview, "aws") as aws:
+            for number in ("0", "-1", "../production", "1\n", "*"):
+                with self.subTest(number=number), self.assertRaises(ValueError):
+                    preview.preview_identity(number)
+            aws.assert_not_called()
+
+    def test_provisions_and_reuses_isolated_stack(self):
+        calls = []
+        ready = {"StackStatus": "CREATE_COMPLETE", "Outputs": [
+            {"OutputKey": "Bucket", "OutputValue": "coolstercodes-pr-123456789012-us-east-2-42"},
+            {"OutputKey": "URL", "OutputValue": "https://abc123.cloudfront.net"},
+        ]}
+
+        def fake_aws(*args):
+            calls.append(args)
+            if args[:2] == ("sts", "get-caller-identity"):
+                return {"Account": "123456789012"}
+            return {}
+
+        with patch.dict(os.environ, {
+            "AWS_REGION": "us-east-2", "PREVIEW_ORIGIN_ACCESS_ID": "oac",
+            "PREVIEW_ROUTE_FUNCTION_ARN": "function",
+        }), patch.object(preview, "aws", side_effect=fake_aws), \
+                patch.object(preview, "stack_details", side_effect=[None, ready, ready]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            preview.provision("42")
+            preview.provision("42")
+        creates = [call for call in calls if call[:2] == ("cloudformation", "create-stack")]
+        self.assertEqual(len(creates), 1)
+        self.assertEqual(creates[0][creates[0].index("--stack-name") + 1], "coolstercodes-pr-42")
+
+    def test_bad_artifact_or_wrong_bucket_cannot_publish(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            create_artifact(target)
+            (target / "index.html").write_text('<link href="/missing.css">')
+            details = {"StackStatus": "CREATE_COMPLETE", "Outputs": [
+                {"OutputKey": "Bucket", "OutputValue": "isolated"},
+                {"OutputKey": "URL", "OutputValue": "https://abc123.cloudfront.net"},
+            ]}
+            with patch.object(preview, "preview_identity", return_value=("stack", "isolated")), \
+                    patch.object(preview, "stack_details", return_value=details), \
+                    patch.object(preview, "aws") as aws, \
+                    patch.dict(os.environ, {"MEDIA_BASE_URL": "https://example.cloudfront.net"}):
+                with self.assertRaisesRegex(ValueError, "unresolved local reference"):
+                    preview.publish("42", target)
+                details["Outputs"][0]["OutputValue"] = "production"
+                with self.assertRaisesRegex(ValueError, "expected isolated bucket"):
+                    preview.publish("42", target)
+                aws.assert_not_called()
+
+    def test_adds_noindex_and_rejects_symlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            create_artifact(target)
+            for page in target.rglob("*.html"):
+                page.write_text("<html><head></head><body></body></html>")
+            with contextlib.redirect_stdout(io.StringIO()):
+                preview.prepare_artifact(target, "https://example.cloudfront.net")
+            self.assertTrue(all('content="noindex, nofollow"' in p.read_text() for p in target.rglob("*.html")))
+            self.assertEqual((target / "robots.txt").read_text(), "User-agent: *\nDisallow: /\n")
+            (target / "link").symlink_to(target / "index.html")
+            with self.assertRaisesRegex(ValueError, "non-regular"):
+                preview.prepare_artifact(target, "https://example.cloudfront.net")
+
+    def test_cleanup_only_empties_expected_bucket_before_stack_deletion(self):
+        with patch.object(preview, "preview_identity", return_value=("coolstercodes-pr-42", "isolated")), \
+                patch.object(preview, "stack_details", return_value={"StackStatus": "CREATE_COMPLETE"}), \
+                patch.object(preview, "aws") as aws, contextlib.redirect_stdout(io.StringIO()):
+            preview.cleanup("42")
+        self.assertEqual(aws.call_args_list[0].args, (
+            "s3", "rm", "s3://isolated/", "--recursive", "--only-show-errors",
+        ))
+        self.assertEqual(aws.call_args_list[1].args, (
+            "cloudformation", "delete-stack", "--stack-name", "coolstercodes-pr-42",
+        ))
+
+    def test_cleanup_errors_are_not_hidden(self):
+        error = subprocess.CalledProcessError(17, ["aws"], stderr="AccessDenied")
+        with patch.object(preview, "preview_identity", return_value=("stack", "isolated")), \
+                patch.object(preview, "stack_details", return_value={"StackStatus": "CREATE_COMPLETE"}), \
+                patch.object(preview, "aws", side_effect=error) as aws:
+            with self.assertRaises(subprocess.CalledProcessError):
+                preview.cleanup("42")
+        self.assertEqual(aws.call_count, 1)
+
+    def test_publishing_replaces_stale_files_and_checks_https(self):
+        with tempfile.TemporaryDirectory() as directory:
+            details = {"StackStatus": "CREATE_COMPLETE", "Outputs": [
+                {"OutputKey": "Bucket", "OutputValue": "isolated"},
+                {"OutputKey": "URL", "OutputValue": "https://abc123.cloudfront.net"},
+            ]}
+            with patch.object(preview, "preview_identity", return_value=("stack", "isolated")), \
+                    patch.object(preview, "stack_details", return_value=details), \
+                    patch.object(preview, "prepare_artifact") as prepare, \
+                    patch.object(preview, "aws") as aws, \
+                    patch.object(preview.subprocess, "run") as run, \
+                    patch.dict(os.environ, {"MEDIA_BASE_URL": "https://example.cloudfront.net"}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                preview.publish("42", Path(directory))
+            prepare.assert_called_once_with(Path(directory), "https://example.cloudfront.net")
+            self.assertEqual(aws.call_args.args, (
+                "s3", "sync", directory, "s3://isolated/", "--delete",
+                "--cache-control", "no-store", "--only-show-errors",
+            ))
+            self.assertEqual(run.call_args.args[0][-1], "https://abc123.cloudfront.net/")
 
 class DevelopmentLoginTest(unittest.TestCase):
     def setUp(self):

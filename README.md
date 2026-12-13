@@ -14,3 +14,6 @@ The site uses private S3 buckets for the generated website and media,
 served over HTTPS by CloudFront.
 
 See [AWS setup, deployment, media uploads, and rollback](docs/aws-deployment.md).
+
+[Pull request previews](docs/aws-deployment.md#pull-request-previews) use isolated
+S3 buckets and CloudFront URLs, with automatic updates and cleanup.

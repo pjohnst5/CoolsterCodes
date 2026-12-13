@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: GitHub OIDC access for disposable CoolsterCodes previews only.
+Parameters:
+  GitHubSubject:
+    Type: String
+    AllowedPattern: "repo:pjohnst5[^*?]*"
+  ExistingOIDCProviderArn:
+    Type: String
+  OriginAccessId:
+    Type: String
+  RouteFunctionArn:
+    Type: String
+Resources:
+  PreviewRole:
+    Type: AWS::IAM::Role
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref ExistingOIDCProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubSubject
+      Policies:
+        - PolicyName: PreviewOnly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DeleteStack
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/coolstercodes-pr-*/*"
+              - Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:DeleteBucket
+                  - s3:GetBucket*
+                  - s3:GetEncryptionConfiguration
+                  - s3:GetLifecycleConfiguration
+                  - s3:ListBucket
+                  - s3:PutBucketPolicy
+                  - s3:DeleteBucketPolicy
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:PutBucketOwnershipControls
+                  - s3:PutBucketTagging
+                  - s3:PutEncryptionConfiguration
+                Resource: !Sub "arn:${AWS::Partition}:s3:::coolstercodes-pr-${AWS::AccountId}-${AWS::Region}-*"
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub "arn:${AWS::Partition}:s3:::coolstercodes-pr-${AWS::AccountId}-${AWS::Region}-*/*"
+              - Effect: Allow
+                Action: cloudfront:CreateDistribution
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/Project: CoolsterCodesPreview
+              - Effect: Allow
+                Action: cloudfront:TagResource
+                Resource: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/*"
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/Project: CoolsterCodesPreview
+                  StringEqualsIfExists:
+                    aws:ResourceTag/Project: CoolsterCodesPreview
+              - Effect: Allow
+                Action:
+                  - cloudfront:GetDistribution
+                  - cloudfront:GetDistributionConfig
+                  - cloudfront:ListTagsForResource
+                  - cloudfront:UpdateDistribution
+                  - cloudfront:DeleteDistribution
+                Resource: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/Project: CoolsterCodesPreview
+              - Effect: Allow
+                Action: cloudfront:GetOriginAccessControl
+                Resource: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:origin-access-control/${OriginAccessId}"
+              - Effect: Allow
+                Action: [cloudfront:DescribeFunction, cloudfront:GetFunction]
+                Resource: !Ref RouteFunctionArn
+Outputs:
+  PreviewRoleArn:
+    Value: !GetAtt PreviewRole.Arn
+  OriginAccessId:
+    Value: !Ref OriginAccessId
+  RouteFunctionArn:
+    Value: !Ref RouteFunctionArn
