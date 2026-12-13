@@ -53,7 +53,7 @@ Resources:
           CachedMethods: [GET, HEAD]
           Compress: true
           # AWS managed CachingDisabled: updates do not require invalidations.
-          CachePolicyId: 413f160d-ff29-4a7d-9a5c-cb7e8a257773
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
           FunctionAssociations:
             - EventType: viewer-request
               FunctionARN: !Ref RouteFunctionArn
