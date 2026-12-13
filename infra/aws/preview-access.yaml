@@ -4,6 +4,7 @@ Parameters:
   GitHubSubject:
     Type: String
     AllowedPattern: "repo:pjohnst5[^*?]*"
+    Description: Exact OIDC subject of the aws-preview environment, restricted to main in GitHub.
   ExistingOIDCProviderArn:
     Type: String
   OriginAccessId:

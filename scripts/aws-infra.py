@@ -52,7 +52,7 @@ def create_change_set(args):
         ]
     elif args.kind == "preview-access":
         if not args.subject or "*" in args.subject or "?" in args.subject:
-            raise ValueError("--subject must be the exact verified base-branch OIDC subject")
+            raise ValueError("--subject must be the exact verified preview-environment OIDC subject")
         providers = aws("iam", "list-open-id-connect-providers")["OpenIDConnectProviderList"]
         provider = next(
             (p["Arn"] for p in providers if p["Arn"].endswith("/token.actions.githubusercontent.com")), ""
